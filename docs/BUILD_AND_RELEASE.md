@@ -100,8 +100,8 @@ open "dist/Soon Player.app"
 
 项目已配置 [.github/workflows/build.yml](../.github/workflows/build.yml)：
 
-- **每次 `push` / `pull_request` / 手动触发**：自动在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三平台执行 `cargo build --release`、`cargo test`，并上传压缩包至 **Actions → Artifacts**。
-- **推送 `v*` 标签（如 `v0.1.0`）**：构建通过后自动触发 `release` 任务，将三平台压缩包发布到 **GitHub Releases** 并自动生成 Release Notes。
+- **每次 `push` / `pull_request` / 手动触发**：在 `ubuntu-24.04`、`windows-latest` 上执行 `cargo build --release`、`cargo test --release` 并打包（Linux `tar.gz` + Ubuntu/Debian `.deb`，Windows `.zip`）；`macos-latest` 作为单独任务构建打包（GitHub 的 macOS arm64 机器可能因容量限制排队较久）。
+- **推送 `v*` 标签（如 `v0.1.0`）**：Linux + Windows 构建完成后即运行 `release` 任务创建 **GitHub Release**（附 Linux `.tar.gz`、`.deb`、Windows `.zip`，自动生成 Release Notes）；macOS 任务完成后由 `release-macos` 任务把 `soon-player-macos.zip` 补上传到同一 Release，不需要等 macOS 排队。
 
 ### 首次上传步骤
 

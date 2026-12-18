@@ -9,18 +9,25 @@ permissions:
   contents: write
 
 jobs:
+  # Linux + Windows finish quickly and are enough to publish a release.
+  # macOS runners are often capacity-constrained, so macOS is a separate job
+  # whose package is attached to the release when it finally completes.
   build:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-24.04
+            artifact: soon-player-linux-x86_64
+          - os: windows-latest
+            artifact: soon-player-windows-x86_64
     defaults:
       run:
         working-directory: player
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Linux build dependencies
@@ -33,7 +40,7 @@ jobs:
         run: cargo build --release
 
       - name: Test
-        run: cargo test
+        run: cargo test --release
 
       - name: Package Linux
         if: runner.os == 'Linux'
@@ -45,8 +52,27 @@ jobs:
           cp packaging/linux/uninstall.sh dist/
           cp assets/icons/soon-player.svg dist/
           cp assets/icons/soon-player-256.png dist/
-          tar -C dist -czf dist/soon-player-linux-x86_64.tar.gz \
+          tar -C dist -czf dist/${{ matrix.artifact }}.tar.gz \
             soon-player soon-player.desktop install.sh uninstall.sh soon-player.svg soon-player-256.png
+
+          # Ubuntu/Debian package (.deb)
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" \
+            "$stage/usr/share/icons/hicolor/scalable/apps" \
+            "$stage/usr/share/icons/hicolor/256x256/apps" \
+            "$stage/usr/share/icons/hicolor/512x512/apps" \
+            "$stage/usr/share/doc/soon-player"
+          install -m 755 target/release/soon-player "$stage/usr/bin/soon-player"
+          install -m 644 packaging/linux/soon-player.desktop "$stage/usr/share/applications/soon-player.desktop"
+          install -m 644 assets/icons/soon-player.svg "$stage/usr/share/icons/hicolor/scalable/apps/soon-player.svg"
+          install -m 644 assets/icons/soon-player-256.png "$stage/usr/share/icons/hicolor/256x256/apps/soon-player.png"
+          install -m 644 assets/icons/soon-player.png "$stage/usr/share/icons/hicolor/512x512/apps/soon-player.png"
+          install -m 644 ../LICENSE "$stage/usr/share/doc/soon-player/copyright"
+          size=$(du -sk "$stage/usr" | cut -f1)
+          printf 'Package: soon-player\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nMaintainer: NnnHU <47146850+NnnHU@users.noreply.github.com>\nInstalled-Size: %s\nDepends: libc6 (>= 2.38), libgcc-s1, libmpv2, libgl1, libegl1, libx11-6, libxkbcommon0\nDescription: Soon Player - fast, focused native video player backed by libmpv\n Native cross-platform video player built with Rust, egui and OpenGL,\n using libmpv as a replaceable playback backend.\n' "$version" "$size" > "$stage/DEBIAN/control"
+          (cd "$stage" && find usr -type f -exec md5sum {} + > DEBIAN/md5sums)
+          dpkg-deb --root-owner-group --build "$stage" "dist/soon-player_${version}_amd64.deb"
 
       - name: Package Windows
         if: runner.os == 'Windows'
@@ -55,24 +81,44 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/soon-player.exe dist/
           Copy-Item assets/icons/soon-player.ico dist/
-          Compress-Archive -Path dist/soon-player.exe, dist/soon-player.ico -DestinationPath dist/soon-player-windows-x86_64.zip
+          Compress-Archive -Path dist/soon-player.exe, dist/soon-player.ico -DestinationPath dist/${{ matrix.artifact }}.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            player/dist/*.tar.gz
+            player/dist/*.deb
+            player/dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macos-latest
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: player
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Test
+        run: cargo test --release
 
       - name: Package macOS
-        if: runner.os == 'macOS'
         run: |
           chmod +x packaging/macos/bundle.sh
           ./packaging/macos/bundle.sh
           ditto -c -k --sequesterRsrc --keepParent "dist/Soon Player.app" dist/soon-player-macos.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: soon-player-${{ matrix.os }}
-          path: |
-            player/dist/*.tar.gz
-            player/dist/*.zip
-            player/target/release/soon-player
-            player/target/release/soon-player.exe
-          if-no-files-found: warn
+          name: soon-player-macos
+          path: player/dist/soon-player-macos.zip
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release
@@ -80,15 +126,32 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
-            artifacts/**/*.tar.gz
-            artifacts/**/*.zip
+            artifacts/*.tar.gz
+            artifacts/*.deb
+            artifacts/*.zip
+
+  release-macos:
+    name: Attach macOS build
+    needs: [macos, release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: soon-player-macos
+          path: artifacts
+
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF#refs/tags/}" artifacts/soon-player-macos.zip --clobber
