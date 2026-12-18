@@ -1,0 +1,15 @@
+# Rust build & packaging outputs
+/player/target/
+/player/dist/
+*.tar.gz
+*.zip
+
+# Local editor / agent / OS metadata
+.zcode/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

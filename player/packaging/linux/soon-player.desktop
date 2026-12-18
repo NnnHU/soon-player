@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Soon Player
+GenericName=Media Player
+Comment=Soon Player — fast, focused native video player backed by libmpv
+Keywords=soon;soon-player;player;video;media;movie;
+TryExec=soon-player
+Exec=soon-player %U
+Icon=soon-player
+Terminal=false
+Categories=AudioVideo;Player;Video;Audio;
+MimeType=video/mp4;video/x-matroska;video/x-msvideo;video/quicktime;video/webm;video/mp2t;video/mpeg;video/ogg;audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/x-m4a;image/jpeg;image/png;image/webp;image/gif;
+StartupNotify=true
+StartupWMClass=soon-player
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=新建播放器窗口
+Exec=soon-player --new-window
