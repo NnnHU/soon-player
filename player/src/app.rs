@@ -1088,7 +1088,8 @@ mod tests {
     fn resolves_relative_cli_paths_but_keeps_urls_and_absolute_paths() {
         assert_eq!(resolve_cli_path("https://example.com/a.mp4"), "https://example.com/a.mp4");
         assert_eq!(resolve_cli_path("file:///tmp/a.mp4"), "file:///tmp/a.mp4");
-        assert_eq!(resolve_cli_path("/tmp/a.mp4"), "/tmp/a.mp4");
+        let absolute = if cfg!(windows) { r"C:\a\video.mp4" } else { "/tmp/a.mp4" };
+        assert_eq!(resolve_cli_path(absolute), absolute);
         let resolved = resolve_cli_path("video.mp4");
         assert!(std::path::Path::new(&resolved).is_absolute());
         assert!(resolved.ends_with("video.mp4"));
