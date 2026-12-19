@@ -89,7 +89,7 @@ open "dist/Soon Player.app"
 | --- | --- | --- | --- |
 | 可执行程序 | `~/.local/bin/soon-player` | `soon-player.exe` | `Soon Player.app/Contents/MacOS/soon-player` |
 | 桌面入口 | `~/.local/share/applications/soon-player.desktop` | — | `Soon Player.app/Contents/Info.plist` |
-| 应用图标 | `~/.local/share/icons/hicolor/*/apps/soon-player.*` | `soon-player.ico` + 运行时窗口图标 | `Soon Player.app/Contents/Resources/soon-player.icns` |
+| 应用图标 | `~/.local/share/icons/hicolor/*/apps/soon-player.*` | `.exe` 内嵌图标资源 + 运行时窗口图标 | `Soon Player.app/Contents/Resources/soon-player.icns` |
 | 配置文件 | `$XDG_CONFIG_HOME/soon-player/settings.json`（默认 `~/.config/soon-player/settings.json`） | `%APPDATA%\soon-player\settings.json` | `~/.config/soon-player/settings.json` |
 | 单实例通信 | `$XDG_RUNTIME_DIR/soon-player-$USER.sock`（`0600`） | Named Pipe `soon-player-<USER>` | `/tmp/soon-player-$USER.sock`（`0600`） |
 | 截图输出 | `~/Pictures/soon-player-<epoch_ms>.png` | `%USERPROFILE%\Pictures\soon-player-<epoch_ms>.png` | `~/Pictures/soon-player-<epoch_ms>.png` |
@@ -120,7 +120,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-> 说明：CI 构建产物出于版权与体积考虑**不内置 `libmpv` 动态库**，用户在 Windows/macOS 下载后需按第 1 节准备 `mpv-2.dll` 或 Homebrew `mpv`。
+> 说明：CI 构建的 `soon-player-windows-x86_64.zip` 会自动拉取 `shinchiro/mpv-winbuild-cmake` 最新非 v3 的 `x86_64` 官方构建并内置 `libmpv-2.dll`（连同 `LICENSE.txt` 与 `THIRD_PARTY_LICENSES.txt`），Windows 用户解压后双击 `soon-player.exe` 即可直接播放；Linux（`.deb` 自动声明 `Depends: libmpv2`）与 macOS（需安装 Homebrew `mpv`）仍由系统提供 `libmpv`。
 
 ---
 
@@ -141,5 +141,4 @@ git push origin v0.1.0
 - **已知限制**：
   - Linux 仅启用 X11（未启用 Wayland feature）；
   - macOS OpenGL 已被 Apple 标记废弃，长期可迁移至 Metal/wgpu；
-  - Windows `.exe` 文件资源段尚未嵌入 `.ico`（运行时窗口/任务栏有水墨图标）；
   - 暂不提供播放列表侧栏、记忆播放位置、在线字幕与 HDR 专用界面。

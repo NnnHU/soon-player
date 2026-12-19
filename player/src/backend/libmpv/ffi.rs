@@ -137,8 +137,13 @@ impl Api {
                 Err(error) => last_error = error.to_string(),
             }
         }
+        #[cfg(target_os = "windows")]
+        return Err(format!(
+            "无法加载 libmpv（未找到 mpv-2.dll / libmpv-2.dll）。\n请将官方 mpv Windows 构建中的 mpv-2.dll 或 libmpv-2.dll 放在程序同目录或系统 PATH 中。\n最后错误：{last_error}"
+        ));
+        #[cfg(not(target_os = "windows"))]
         Err(format!(
-            "无法加载 libmpv（尝试了 Linux: libmpv.so.2 / macOS: libmpv.dylib / Windows: mpv-2.dll）。\n最后错误：{last_error}"
+            "无法加载 libmpv（尝试了 Linux: libmpv.so.2 / macOS: libmpv.dylib）。\n最后错误：{last_error}"
         ))
     }
 

@@ -56,7 +56,8 @@ soon-player --new-window 视频2.mp4   # 强制打开新窗口
 ### Windows / macOS
 
 详见 [构建、系统文件与发布指南](docs/BUILD_AND_RELEASE.md) 与 [player/README.md](player/README.md)。  
-运行时需要对应平台的 `libmpv` 动态库：Windows 放置 `mpv-2.dll` 到 `soon-player.exe` 同目录，macOS 安装 Homebrew `mpv`（或打包时传入 `LIBMPV_DYLIB`）。
+- **Windows**：GitHub Releases 的 `soon-player-windows-x86_64.zip` 已自动内置官方 `libmpv-2.dll`，解压后双击 `soon-player.exe` 即可开箱即用；自行从源码编译时需放置 `libmpv-2.dll` 或 `mpv-2.dll` 到同目录。
+- **macOS**：安装 Homebrew `mpv` 提供 `libmpv.dylib`（或本地打包时传入 `LIBMPV_DYLIB`）。
 
 ---
 
@@ -93,7 +94,7 @@ soon/
 └── player/                        # Soon Player Rust 源码、图标、打包与工具
 │   ├── Cargo.toml
 │   ├── README.md                  # 播放器详细说明与历史测试记录
-│   ├── src/                       # 手写 Rust 源码（4,715 行）
+│   ├── src/                       # 手写 Rust 源码（4,732 行）
 │   ├── assets/                    # 内嵌字体、14 语言词条（i18n/locales.json）与水墨图标资产
 │   ├── packaging/                 # linux / windows / macos 打包与安装卸载脚本
 │   └── tools/                     # 代码行数统计、启动基准与图标生成脚本
@@ -122,7 +123,7 @@ Linux 本地安装涉及的系统文件：
 | 进程 wall（启动→首帧→退出） | ~2141 ms | **~841 ms**（约 2.5×） |
 | 窗口出现 | — | **~25–30 ms** |
 | 重复打开（单实例交接） | — | **2–4 ms**（不含服务端换片/解码） |
-| 手写代码量 | 11,111 行 | **4,715 行（42.4%，减少 57.6%）** |
+| 手写代码量 | 11,111 行 | **4,732 行（42.6%，减少 57.4%）** |
 
 > 注：冷启动首帧受 `libmpv` + OpenGL 初始化固有下限约束，未达到 2×，如实披露不虚报。
 

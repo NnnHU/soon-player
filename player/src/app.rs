@@ -933,6 +933,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
             Err(error) => {
                 eprintln!("启动失败：{error}");
+                if !self.hidden && !self.benchmark {
+                    rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_title("Soon Player")
+                        .set_description(&error)
+                        .show();
+                }
                 event_loop.exit();
                 return;
             }

@@ -77,11 +77,67 @@ jobs:
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/soon-player.exe dist/
-          Copy-Item assets/icons/soon-player.ico dist/
-          Compress-Archive -Path dist/soon-player.exe, dist/soon-player.ico -DestinationPath dist/${{ matrix.artifact }}.zip
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $Stage = "dist\win-pkg"
+          $MpvTmp = "dist\mpv-tmp"
+          New-Item -ItemType Directory -Force -Path $Stage, $MpvTmp | Out-Null
+
+          # Bundle the latest non-v3 x86_64 libmpv-2.dll from shinchiro/mpv-winbuild-cmake
+          # so the published Windows zip works out of the box on all 64-bit CPUs.
+          $releases = gh api "repos/shinchiro/mpv-winbuild-cmake/releases?per_page=10" | ConvertFrom-Json
+          $asset = $null
+          $releaseTag = $null
+          foreach ($rel in $releases) {
+            $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-.*\.7z$' } | Select-Object -First 1
+            if ($asset) {
+              $releaseTag = $rel.tag_name
+              break
+            }
+          }
+          if (-not $asset) {
+            throw "Could not find mpv-dev-x86_64-*.7z in shinchiro/mpv-winbuild-cmake releases"
+          }
+          Write-Host "Bundling $($asset.name) from shinchiro/mpv-winbuild-cmake ($releaseTag)"
+          $archive = Join-Path $MpvTmp $asset.name
+          curl.exe -fsSL --retry 3 -o $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $($asset.browser_download_url)" }
+
+          $sevenZip = if (Get-Command 7z -ErrorAction SilentlyContinue) { "7z" } else { "C:\Program Files\7-Zip\7z.exe" }
+          & $sevenZip x $archive "-o$MpvTmp\out" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed" }
+
+          $dlls = Get-ChildItem -Path "$MpvTmp\out" -Recurse -File -Filter "*.dll"
+          $libmpv = $dlls | Where-Object { $_.Name -in @("libmpv-2.dll", "mpv-2.dll") } | Select-Object -First 1
+          if (-not $libmpv) {
+            throw "libmpv-2.dll / mpv-2.dll not found in $($asset.name)"
+          }
+          foreach ($dll in $dlls) {
+            Copy-Item $dll.FullName (Join-Path $Stage $dll.Name) -Force
+          }
+
+          Copy-Item target\release\soon-player.exe $Stage -Force
+          Copy-Item assets\icons\soon-player.ico $Stage -Force
+          Copy-Item ..\LICENSE (Join-Path $Stage "LICENSE.txt") -Force
+
+          $mpvNotice = @(
+            "Soon Player is licensed under the MIT License (see LICENSE.txt).",
+            "",
+            "This Windows portable package bundles $($libmpv.Name) from:",
+            "  https://github.com/shinchiro/mpv-winbuild-cmake (release: $releaseTag, asset: $($asset.name))",
+            "",
+            "mpv and its bundled FFmpeg/media libraries are distributed under their respective",
+            "open-source licenses (LGPL/GPL). Source code and build scripts are available at",
+            "the repository above."
+          ) -join "`r`n"
+          Set-Content -Path (Join-Path $Stage "THIRD_PARTY_LICENSES.txt") -Value $mpvNotice -Encoding UTF8
+
+          $zipPath = "dist\${{ matrix.artifact }}.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$Stage\*" -DestinationPath $zipPath
 
       - uses: actions/upload-artifact@v7
         with:

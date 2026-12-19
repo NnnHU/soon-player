@@ -18,13 +18,18 @@ if (Test-Path "assets\icons\soon-player.ico") {
 }
 
 if (-not $LibmpvDll) {
-    $Candidate = Join-Path $PSScriptRoot "mpv-2.dll"
-    if (Test-Path $Candidate) { $LibmpvDll = $Candidate }
+    foreach ($Name in @("libmpv-2.dll", "mpv-2.dll")) {
+        $Candidate = Join-Path $PSScriptRoot $Name
+        if (Test-Path $Candidate) {
+            $LibmpvDll = $Candidate
+            break
+        }
+    }
 }
 if ($LibmpvDll -and (Test-Path $LibmpvDll)) {
-    Copy-Item $LibmpvDll (Join-Path $Dist "mpv-2.dll") -Force
+    Copy-Item $LibmpvDll (Join-Path $Dist (Split-Path $LibmpvDll -Leaf)) -Force
 } else {
-    Write-Host "提示：未找到 mpv-2.dll，请从官方 mpv Windows 构建复制到 dist\windows。"
+    Write-Host "提示：未找到 libmpv-2.dll / mpv-2.dll，请从官方 mpv Windows 构建复制到 dist\windows。"
 }
 
 $Zip = Join-Path $Root "dist\soon-player-windows.zip"
