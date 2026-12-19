@@ -9,7 +9,7 @@
 - Rust 1.95+（Edition 2024）
 - 运行时需要对应平台的 `libmpv` 动态库（编译期无需 `libmpv-dev` 头文件，因采用 `libloading` 动态加载）：
   - **Linux**：`libmpv.so.2`（Ubuntu/Debian：`sudo apt install mpv` 或 `libmpv2`；编译依赖：`libx11-dev libgl1-mesa-dev libegl1-mesa-dev`）
-  - **Windows**：从官方 mpv Windows 构建提取 `mpv-2.dll`，置于 `soon-player.exe` 同目录或系统 `PATH`
+  - **Windows**：从官方 mpv Windows 构建提取 `mpv-2.dll`（或 `libmpv-2.dll`），置于 `soon-player.exe` 同目录或系统 `PATH`（`main` CI 生成的发布 zip 会自动内置）
   - **macOS**：安装 Homebrew `mpv` 提供 `libmpv.dylib`，或在打包时指定 `LIBMPV_DYLIB`
 
 ### 常用开发命令
@@ -17,7 +17,7 @@
 ```bash
 cd player
 
-# 单元测试（10 项，零外部库依赖，可在无 libmpv 环境直接跑通）
+# 单元测试（11 项，零外部库依赖，可在无 libmpv 环境直接跑通）
 cargo test --release
 
 # 发布构建（输出 player/target/release/soon-player）
@@ -137,7 +137,8 @@ git push origin v0.1.0
 ## 6. 当前跨平台验证状态与已知限制
 
 - **Linux X11**：已在本机完整构建、运行、测试并安装。
-- **Windows / macOS**：代码按三平台编写且本机交叉 `cargo check` 通过、CI 矩阵就绪，**但尚未在 Windows/macOS 真机验收**。
+- **Windows**：交叉 `cargo check` 通过；已在真机通过编译、11 项单测与 `--hidden` 无窗口启动（libmpv / OpenGL 3.3 / Named Pipe）；可见窗口播放交互仍待真机验收。
+- **macOS**：交叉 `cargo check` 通过；CI 已构建打包 `Soon Player.app`（arm64），**尚未在 macOS 真机验收**。
 - **已知限制**：
   - Linux 仅启用 X11（未启用 Wayland feature）；
   - macOS OpenGL 已被 Apple 标记废弃，长期可迁移至 Metal/wgpu；

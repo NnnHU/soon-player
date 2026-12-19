@@ -7,7 +7,8 @@ libmpv 只作为**可替换的播放后端**：UI 层只依赖 `PlayerBackend` t
 ## 状态
 
 - Linux X11：可运行，已实测播放、无边框拖动、右键菜单、空格暂停、多窗口、截图/轨道/章节菜单。
-- Windows / macOS：代码按三平台设计；已在本机完成 `cargo check --target x86_64-pc-windows-gnu` 和 `aarch64-apple-darwin` 交叉编译检查；CI 矩阵构建；仍需你在真机上运行验收。
+- Windows：CI 构建/测试并打包绿色版 zip（`main` CI 自动内置官方 `libmpv-2.dll`）；真机已通过编译、11 项单测与 `--hidden` 无窗口启动（libmpv / OpenGL 3.3 / Named Pipe）；可见窗口播放交互仍待真机验收。
+- macOS：交叉 `cargo check --target aarch64-apple-darwin` 通过，CI 构建/打包 `Soon Player.app`（arm64）；尚未真机验收。
 - 当前是 **v0.1 MVP**，不是完整替代 mpv 的成品；功能范围见下。
 
 ## 功能
@@ -62,18 +63,8 @@ cargo build --release
 ## Windows
 
 1. 安装 Rust（MSVC toolchain）。
-2. 从官方 mpv Windows 构建中取 **`mpv-2.dll`**，放到 `soon-player.exe` 同目录（或系统 PATH）。
-3. 构建：
-
-```powershell
-cd player
-cargo build --release
-copy target\release\soon-player.exe dist\
-copy path\to\mpv-2.dll dist\
-dist\soon-player.exe video.mp4
-```
-
-或运行 `packaging/windows/build.ps1` 生成 zip。
+2. 发布包：GitHub Releases 的 `soon-player-windows-x86_64.zip` 为绿色免安装版。`v0.1.0` 的包需自备官方 **`mpv-2.dll`**（或 `libmpv-2.dll`）放到 `soon-player.exe` 同目录（或系统 PATH）；`main` 的 CI 已改为自动拉取官方 `shinchiro/mpv-winbuild-cmake` 的 `libmpv-2.dll`（连同 `LICENSE.txt` / `THIRD_PARTY_LICENSES.txt`）一并打包，下一个 tag 版本起可直接双击运行。
+3. 自行构建：`cargo build --release` 后把 `target\release\soon-player.exe` 与 `mpv-2.dll` 放在一起；或运行 `packaging/windows/build.ps1 -LibmpvDll <路径>` 生成 zip。`build.rs` 在 Windows 构建时会把 `soon-player.ico` 嵌入 `.exe`，Release 构建启用 GUI 子系统（无控制台黑框），缺少 libmpv 时弹窗提示。
 
 ## macOS
 
@@ -93,9 +84,10 @@ macOS 上使用 OpenGL（已废弃但仍可用）；后续可以把 `VideoSink` 
 
 ```text
 player/
+├── build.rs                    # Windows 构建期嵌入 .ico 资源
 ├── src/
-│   ├── main.rs                 # 只负责启动
-│   ├── app.rs                  # winit 应用、多窗口、输入、动作分发
+│   ├── main.rs                 # 极简入口（Windows Release 隐藏控制台）
+│   ├── app.rs                  # winit 应用、多窗口、输入、动作分发、IPC 接入
 │   ├── ipc.rs                  # 单实例 local socket/named pipe
 │   ├── player/
 │   │   ├── mod.rs
@@ -107,16 +99,18 @@ player/
 │   │       └── render.rs       # libmpv OpenGL render context
 │   └── ui/
 │       ├── mod.rs              # 设置项、快捷键、滚轮、UI 动作
-│       ├── theme.rs            # 暗色 经典紧凑 + 现代混合风格
+│       ├── i18n.rs             # 14 种界面语言与系统语言识别
+│       ├── theme.rs            # 5 套水墨主题与字体/样式
 │       ├── titlebar.rs         # 自绘标题栏（拖动手柄）
 │       ├── controls.rs         # 底部控制条、进度条
-│       ├── overlay.rs          # 音量条、中心播放按钮、通知条
-│       ├── settings.rs         # 设置面板
-│       ├── menu.rs             # 自绘右键菜单、轨道列表
+│       ├── overlay.rs          # 水墨背景、音量条、中心播放按钮、通知条
+│       ├── settings.rs         # 设置面板（语言/主题/显隐，原子写入）
+│       ├── menu.rs             # 自绘右键菜单、轨道/章节/配色/语言子菜单
 │       └── icons.rs            # 纯矢量图标（不依赖图标字体）
-├── assets/fonts/               # 中文 UI 字体 + license
+├── assets/                     # 字体、i18n/locales.json、水墨图标
 ├── tools/
 │   ├── count_code.sh
+│   ├── gen_icons.py
 │   └── bench_startup.py
 └── packaging/
 ```
@@ -189,7 +183,7 @@ cargo build --release
 - 没有 playlist 侧栏、OpenSubtitles、缩略图预览、DRM/商业流媒体、HDR 专用 UI。
 - 不保存播放位置和播放列表；界面按钮设置会保存到 `settings.json`。
 - 单实例使用本地 socket/named pipe；正常退出会清理 socket；进程被强杀时可能留下 socket 文件，下次启动会通过 `try_overwrite` 覆盖。
-- Windows/macOS 尚未由真机验收；CI 只保证构建和单元测试。
+- Windows 可见窗口播放交互与 macOS 真机尚未验收；CI 保证三平台构建、11 项单测与打包。
 - macOS OpenGL 已废弃；当前能用，但不是长期方案。
 - X11 的滚轮按“按下 + 抬起”连发去重（15ms 内的同向整格视为同一格）；如果某种设备把抬起事件延迟到 15ms 以后，一格会算两格。
 - 文件对话框在 Linux 走 xdg-desktop-portal；没有 portal 的桌面环境可能需要替换为 GTK 后端。

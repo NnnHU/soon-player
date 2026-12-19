@@ -4,10 +4,28 @@
   <img src="player/assets/icons/soon-player-256.png" width="128" height="128" alt="Soon Player 水墨图标">
 </p>
 
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
+
 **Soon Player**（命令行 `soon-player`）是一个原生、轻量、专注的跨平台视频播放器。
 
 名字来自 “Soon” 与中文 **瞬**（shùn）的谐音：瞬间、很快；也代表简洁、专注、打开即看。  
 完全使用 Rust + `egui` / `winit` / `glutin` / OpenGL 自绘界面，**不使用 Electron/Tauri/WebView，不加载 mpv 的 uosc/Lua 配置**；`libmpv` 通过动态加载封装在可替换的 `PlayerBackend` trait 后方。
+
+---
+
+## 下载
+
+从 [GitHub Releases](https://github.com/NnnHU/soon-player/releases) 下载（当前版本 `v0.1.0`）：
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Linux x86_64 | `soon-player-linux-x86_64.tar.gz`<br>`soon-player_0.1.0_amd64.deb` | `.deb` 自动声明依赖 `libmpv2`；`tar.gz` 解压后运行 `install.sh` 做用户级安装 |
+| Windows x86_64 | `soon-player-windows-x86_64.zip` | 绿色免安装版，解压即用。`v0.1.0` 需自备官方 `mpv-2.dll` / `libmpv-2.dll` 放在 `soon-player.exe` 同目录或 PATH；`main` 的 CI 已改为自动内置官方 `libmpv-2.dll`，下一个 tag 版本起可直接双击运行 |
+| macOS arm64 | `soon-player-macos.zip` | `Soon Player.app`；需要系统或 Homebrew 提供 `libmpv.dylib` |
+
+> Windows `.exe` 已内嵌水墨图标，Release 构建无控制台黑框；缺失 `libmpv` 时会有弹窗提示。
 
 ---
 
@@ -56,7 +74,7 @@ soon-player --new-window 视频2.mp4   # 强制打开新窗口
 ### Windows / macOS
 
 详见 [构建、系统文件与发布指南](docs/BUILD_AND_RELEASE.md) 与 [player/README.md](player/README.md)。  
-- **Windows**：GitHub Releases 的 `soon-player-windows-x86_64.zip` 已自动内置官方 `libmpv-2.dll`，解压后双击 `soon-player.exe` 即可开箱即用；自行从源码编译时需放置 `libmpv-2.dll` 或 `mpv-2.dll` 到同目录。
+- **Windows**：下载 `soon-player-windows-x86_64.zip` 解压，双击 `soon-player.exe`。`v0.1.0` 需把官方 `mpv-2.dll`（或 `libmpv-2.dll`）放在 exe 同目录或 PATH；`main` 的 CI 已改为自动内置官方 `libmpv-2.dll`，下一个 tag 版本起免配置即可运行。自行从源码编译时运行 `packaging/windows/build.ps1 -LibmpvDll <路径>` 生成便携包。
 - **macOS**：安装 Homebrew `mpv` 提供 `libmpv.dylib`（或本地打包时传入 `LIBMPV_DYLIB`）。
 
 ---
@@ -85,19 +103,21 @@ soon-player --new-window 视频2.mp4   # 强制打开新窗口
 
 ```text
 soon/
-├── README.md                      # 项目主页说明（本文件）
+├── README.md                      # 简体中文主页（本文件）
+├── README.en.md                   # English homepage
 ├── LICENSE                        # MIT 许可证
 ├── docs/
-│   ├── ARCHITECTURE.md            # 模块架构、libmpv 线程契约、主题/双语与后端替换说明
+│   ├── ARCHITECTURE.md            # 模块架构、libmpv 线程契约、主题/14 语言与后端替换说明
 │   └── BUILD_AND_RELEASE.md       # 三平台构建、系统文件路径与 GitHub 自动编译发布指南
-├── .github/workflows/build.yml    # Linux / Windows / macOS 自动编译、测试与 Tag Release
+├── .github/workflows/build.yml    # CI：Linux/Windows 编译测试打包（含 .deb、Windows 内置 libmpv-2.dll）；macOS 独立任务；Tag 发布 Release
 └── player/                        # Soon Player Rust 源码、图标、打包与工具
-│   ├── Cargo.toml
-│   ├── README.md                  # 播放器详细说明与历史测试记录
-│   ├── src/                       # 手写 Rust 源码（4,732 行）
-│   ├── assets/                    # 内嵌字体、14 语言词条（i18n/locales.json）与水墨图标资产
-│   ├── packaging/                 # linux / windows / macos 打包与安装卸载脚本
-│   └── tools/                     # 代码行数统计、启动基准与图标生成脚本
+    ├── Cargo.toml
+    ├── build.rs                   # Windows 构建期给 .exe 嵌入 .ico 资源
+    ├── README.md                  # 播放器详细说明与历史测试记录
+    ├── src/                       # 手写 Rust 源码（4,732 行）
+    ├── assets/                    # 内嵌字体、14 语言词条（i18n/locales.json）与水墨图标资产
+    ├── packaging/                 # linux / windows / macos 打包与安装卸载脚本
+    └── tools/                     # 代码行数统计、启动基准与图标生成脚本
 ```
 
 Linux 本地安装涉及的系统文件：
@@ -132,8 +152,8 @@ Linux 本地安装涉及的系统文件：
 ## 跨平台状态与更多文档
 
 - **Linux X11**：已构建、测试并在本机安装运行。
-- **Windows**：`cargo check --target x86_64-pc-windows-gnu` 通过，CI 自动构建打包；**尚未在 Windows 真机验收**。
-- **macOS**：`cargo check --target aarch64-apple-darwin` 通过，CI 自动打包 `Soon Player.app`；**尚未在 macOS 真机验收**。
+- **Windows**：交叉 `cargo check` 通过；CI 自动构建、测试并打包绿色版 ZIP；已在 Windows 真机通过编译、11 项单元测试与 `--hidden` 无窗口启动（libmpv / OpenGL 3.3 / Named Pipe）；**可见窗口的播放交互仍待真机验收**。
+- **macOS**：交叉 `cargo check` 通过；CI 自动构建、测试并打包 `Soon Player.app`（arm64）；**尚未在 macOS 真机验收**。
 
 延伸阅读：
 - [架构与开发说明](docs/ARCHITECTURE.md)
@@ -149,3 +169,4 @@ Linux 本地安装涉及的系统文件：
 第三方组件说明：
 - 内嵌字体 `player/assets/fonts/DroidSansFallbackFull.ttf` 遵循 Apache License 2.0（见 [LICENSE-DroidSansFallback.txt](player/assets/fonts/LICENSE-DroidSansFallback.txt)）。
 - 播放后端 `libmpv` 通过运行时动态加载调用，不静态链接进二进制，由目标系统或用户自行提供并遵循其自身许可。
+- Windows CI 生成的便携包会附带官方 `shinchiro/mpv-winbuild-cmake` 的 `libmpv-2.dll` 及其 `LICENSE.txt` / `THIRD_PARTY_LICENSES.txt`。
