@@ -154,4 +154,14 @@ jobs:
       - name: Upload to Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${GITHUB_REF#refs/tags/}" artifacts/soon-player-macos.zip --clobber
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          # The release job earlier in this run may already have attached the macOS zip
+          # (it downloads every artifact that finished before it started).
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+               -q '.assets[].name' | grep -qx soon-player-macos.zip; then
+            echo "soon-player-macos.zip is already attached to $TAG"
+          else
+            gh release upload "$TAG" artifacts/soon-player-macos.zip \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          fi
