@@ -6,7 +6,7 @@
 
 ## 1. 模块分层
 
-`player/src/` 共 18 个 Rust 源文件（总计 4,732 行），按职责严格划分为四层：
+`player/src/` 共 18 个 Rust 源文件（总计 5,540 行），按职责严格划分为四层：
 
 | 模块 | 职责 |
 | --- | --- |
@@ -44,7 +44,7 @@ flowchart LR
 
 关键不变量：
 1. **渲染线程只调渲染 API**：主线程只能调 `mpv_render_context_render`、`mpv_render_context_report_swap` 和非阻塞的 `mpv_wakeup`。
-2. **所有状态由 mpv 推送**：客户端线程通过 `mpv_observe_property` 监听 15 个属性（含 `time-pos`、`duration`、`volume`、`speed`、`pause`、`mute`、`eof-reached`、`idle-active`、`width`、`height`、`hwdec-current`、`path`、`media-title`、`track-list`、`chapter-list`）。
+2. **所有状态由 mpv 推送**：客户端线程通过 `mpv_observe_property` 监听 17 个属性（含 `time-pos`、`duration`、`volume`、`speed`、`pause`、`mute`、`eof-reached`、`idle-active`、`width`、`height`、`hwdec-current`、`path`、`media-title`、`track-list`、`chapter-list`、`playlist`、`playlist-pos`）。
 3. **重绘驱动**：`egui_ctx.set_request_repaint_callback` 与 `mpv_render_context_set_update_callback` 均通过 `EventLoopProxy::send_event(UserEvent::Wake(window_id))` 唤醒窗口，暂停空闲时零轮询。
 4. **安全析构顺序**：`WindowState::drop` 先激活窗口 GL 上下文并显式调用 `self.painter.destroy()`，随后按字段顺序先析构 `backend`（释放 `mpv_render_context` 与 `mpv_terminate_destroy`），最后销毁 GL surface 与 context。
 5. **独立文件对话框线程**：`Ctrl+O` / 加载字幕在后台线程调用 `rfd::FileDialog`，完成后发 `UserEvent::FilePicked`，播放不卡顿，且由 `picking_file` 标志防止重复弹窗。

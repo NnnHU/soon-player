@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,10 +21,12 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::platform::x11::WindowAttributesExtX11;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{
-    Fullscreen, Icon, ResizeDirection, Window, WindowId, WindowLevel,
+    CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowId, WindowLevel,
 };
 
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icons/soon-player-64.rgba");
+/// Logical thickness of the borderless window's 8-direction resize rim.
+const RESIZE_MARGIN: f64 = 8.0;
 
 use crate::backend::libmpv::render::Notify;
 use crate::backend::libmpv::LibmpvBackend;
@@ -35,11 +38,8 @@ use crate::ui::{self, UiAction, UiState};
 enum UserEvent {
     Wake(WindowId),
     RemoteOpen(IpcRequest),
-    FilePicked {
-        window: WindowId,
-        subtitle: bool,
-        path: Option<PathBuf>,
-    },
+    FilePicked { window: WindowId, subtitle: bool, append: bool, paths: Vec<PathBuf> },
+    DurationProbed { window: WindowId, path: String, duration: f64 },
 }
 
 /// How long the volume overlay stays up after the wheel or the keyboard changed it.
@@ -52,6 +52,7 @@ struct PointerState {
     pressed: Option<PhysicalPosition<f64>>,
     dragged: bool,
     resizing: bool,
+    resize_edge: Option<ResizeDirection>,
     last_release: Option<Instant>,
     last_release_pos: Option<PhysicalPosition<f64>>,
     last_click_replayed: bool,
@@ -96,6 +97,16 @@ struct WindowState {
     first_frame_reported: bool,
     last_title: String,
     opened_at: Instant,
+    /// Coalesces rapid Wake events so at most one redraw wake is in flight.
+    wake_pending: Arc<AtomicBool>,
+    proxy: EventLoopProxy<UserEvent>,
+    /// Earliest future repaint requested by egui (tooltips, volume/notice timeout).
+    next_repaint: Option<Instant>,
+    /// Window size saved before shrinking into compact Music Mode.
+    saved_video_size: Option<winit::dpi::LogicalSize<f64>>,
+    compact_music_active: bool,
+    compact_playlist_open: bool,
+    docked_playlist_w: f64,
 }
 
 impl WindowState {
@@ -120,6 +131,7 @@ impl WindowState {
             .with_title("Soon Player")
             .with_window_icon(window_icon)
             .with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(320.0, 150.0))
             .with_decorations(false)
             .with_visible(!hidden)
             .with_window_level(WindowLevel::Normal);
@@ -143,9 +155,16 @@ impl WindowState {
         let window = window.ok_or_else(|| "glutin 没有创建窗口".to_owned())?;
         mark("window+display");
         let window_id = window.id();
-        let notify: Notify = Arc::new(move || {
-            let _ = proxy.send_event(UserEvent::Wake(window_id));
-        });
+        let wake_pending = Arc::new(AtomicBool::new(false));
+        let notify: Notify = {
+            let wake_pending = wake_pending.clone();
+            let proxy = proxy.clone();
+            Arc::new(move || {
+                if !wake_pending.swap(true, Ordering::AcqRel) {
+                    let _ = proxy.send_event(UserEvent::Wake(window_id));
+                }
+            })
+        };
         let repaint = notify.clone();
         let mut backend = LibmpvBackend::new_core(notify)?;
         mark("libmpv core");
@@ -183,9 +202,14 @@ impl WindowState {
         let mut ui_state = UiState::default();
         ui_state.settings = ui::settings::load();
         let egui_ctx = egui::Context::default();
-        // egui asks for more frames through this callback: a menu or tooltip that
-        // is about to open, a layer that has to fade, a hint that has expired.
-        egui_ctx.set_request_repaint_callback(move |_| repaint());
+        // Only wake immediately when egui asks for a 0ms repaint; delayed repaints
+        // (tooltips, fading hints) are scheduled via ControlFlow::WaitUntil so they
+        // never spin the render loop.
+        egui_ctx.set_request_repaint_callback(move |info| {
+            if info.delay.is_zero() {
+                repaint();
+            }
+        });
         ui::configure(&egui_ctx, ui_state.settings.theme);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -201,6 +225,7 @@ impl WindowState {
         mark("egui painter");
         backend.attach_render(display.clone())?;
         mark("mpv render context");
+        backend.command(PlayerCommand::SetLoopMode(ui_state.settings.loop_mode));
         if let Some(path) = path {
             backend.command(PlayerCommand::Open(path));
             mark("file command");
@@ -223,6 +248,13 @@ impl WindowState {
             first_frame_reported: false,
             last_title: String::new(),
             opened_at,
+            wake_pending,
+            proxy,
+            next_repaint: None,
+            saved_video_size: None,
+            compact_music_active: false,
+            compact_playlist_open: false,
+            docked_playlist_w: 0.0,
         };
         state.window.request_redraw();
         mark("state");
@@ -230,6 +262,7 @@ impl WindowState {
     }
 
     fn draw(&mut self, event_loop: &ActiveEventLoop, benchmark: bool) -> Vec<UiAction> {
+        self.wake_pending.store(false, Ordering::Release);
         // Each window has its own GL context. The event loop switches windows,
         // so the context must be made current before any GL/libmpv/egui work.
         if let Err(error) = self.context.make_current(&self.surface) {
@@ -257,6 +290,35 @@ impl WindowState {
             }
         }
         let player_state = self.backend.state().clone();
+        if player_state.loaded && player_state.duration > 0.0 {
+            if !player_state.path.is_empty() {
+                self.ui.durations.insert(player_state.path.clone(), Some(player_state.duration));
+            }
+            if let Some(cur) = usize::try_from(player_state.playlist_pos).ok().and_then(|i| player_state.playlist.get(i)) {
+                self.ui.durations.insert(cur.filename.clone(), Some(player_state.duration));
+            }
+        }
+        if self.ui.playlist_open {
+            let missing: Vec<String> = player_state
+                .playlist
+                .iter()
+                .filter(|e| !e.filename.contains("://") && !self.ui.durations.contains_key(&e.filename))
+                .map(|e| e.filename.clone())
+                .collect();
+            if !missing.is_empty() {
+                for path in &missing {
+                    self.ui.durations.insert(path.clone(), None);
+                }
+                let (window, proxy) = (self.window.id(), self.proxy.clone());
+                std::thread::spawn(move || {
+                    for path in missing {
+                        if let Some(duration) = probe_duration(&path) {
+                            let _ = proxy.send_event(UserEvent::DurationProbed { window, path, duration });
+                        }
+                    }
+                });
+            }
+        }
         if player_state.title != self.last_title {
             self.last_title = player_state.title.clone();
             let title = if self.last_title.is_empty() {
@@ -285,6 +347,62 @@ impl WindowState {
         let mut actions = Vec::new();
         let focused = self.focused;
         let fullscreen = self.window.fullscreen().is_some();
+        let maximized = self.window.is_maximized();
+        if let Some(manual) = self.ui.music_override {
+            self.ui.music_mode = manual;
+        } else if self.ui.settings.auto_music_mode {
+            // Mixed audio + video playlists stay uniformly in Video Mode.
+            if player_state.playlist_has_video() {
+                self.ui.music_mode = false;
+            } else if player_state.is_audio_only() {
+                self.ui.music_mode = true;
+            }
+        } else {
+            self.ui.music_mode = false;
+        }
+        let music_mode = self.ui.music_mode;
+        let playlist_open = self.ui.playlist_open;
+        if !fullscreen && !maximized {
+            let scale = self.window.scale_factor();
+            let logical = self.window.inner_size().to_logical::<f64>(scale);
+            let target_h = if playlist_open { 384.0 } else { 176.0 };
+            if music_mode && !self.compact_music_active {
+                let video_w = (logical.width - self.docked_playlist_w).max(320.0);
+                self.saved_video_size = Some(winit::dpi::LogicalSize::new(video_w, logical.height));
+                self.docked_playlist_w = 0.0;
+                self.compact_music_active = true;
+                self.compact_playlist_open = playlist_open;
+                let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new(540.0, target_h));
+            } else if !music_mode && self.compact_music_active {
+                self.compact_music_active = false;
+                let base = self.saved_video_size.take().unwrap_or(winit::dpi::LogicalSize::new(960.0, 540.0));
+                self.docked_playlist_w = if playlist_open { 260.0 } else { 0.0 };
+                let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new(base.width + self.docked_playlist_w, base.height));
+            } else if music_mode && self.compact_music_active && playlist_open != self.compact_playlist_open {
+                self.compact_playlist_open = playlist_open;
+                let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new(logical.width.max(420.0), target_h));
+            } else if !music_mode && playlist_open && self.docked_playlist_w == 0.0 {
+                self.docked_playlist_w = 260.0;
+                let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new(logical.width + 260.0, logical.height));
+            } else if !music_mode && !playlist_open && self.docked_playlist_w > 0.0 {
+                let shrink = self.docked_playlist_w;
+                self.docked_playlist_w = 0.0;
+                let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new((logical.width - shrink).max(320.0), logical.height));
+            }
+        }
+        let scale = self.window.scale_factor();
+        let screen_w = self.window.inner_size().width as f32 / scale as f32;
+        let side_panel_w = if !music_mode && playlist_open {
+            260.0_f32.min((screen_w * 0.45).max(160.0))
+        } else {
+            0.0
+        };
+        let show_video = !music_mode && (player_state.has_video() || player_state.width > 0);
+        let resize_edge = if !fullscreen && !maximized && !self.ui.menu_open && !self.ui.settings_open {
+            self.pointer.resize_edge
+        } else {
+            None
+        };
         let menu_open = self.ui.menu_open;
         let settings_open = self.ui.settings_open;
         let ui_settings = self.ui.settings;
@@ -300,21 +418,36 @@ impl WindowState {
             if settings_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.ui.settings_open = false;
             }
-            if !player_state.loaded {
+            let esc_closed_playlist = !menu_open
+                && !settings_open
+                && self.ui.playlist_open
+                && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+            if esc_closed_playlist {
+                self.ui.playlist_open = false;
+                ctx.request_repaint();
+            }
+            if !show_video {
                 ui::overlay::ink_background(&ctx, &palette);
             }
-            actions.extend(ui::shortcuts(&ctx, menu_open || settings_open));
-            ui::titlebar::show(&ctx, &player_state, menu_open, fullscreen, &palette, lang, &mut actions);
-            ui::controls::show(&ctx, &player_state, &mut self.ui, menu_open, &ui_settings, &mut actions);
-            ui::overlay::volume(
+            actions.extend(ui::shortcuts(&ctx, menu_open || settings_open || esc_closed_playlist));
+            ui::titlebar::show(
                 &ctx,
                 &player_state,
-                menu_open,
-                &ui_settings,
-                volume_hint,
+                menu_open || music_mode || playlist_open,
+                fullscreen,
+                maximized,
+                &palette,
+                lang,
                 &mut actions,
             );
-            ui::overlay::center_play(&ctx, &player_state, &ui_settings, &mut actions);
+            if music_mode {
+                ui::overlay::music_view(&ctx, &player_state, &mut self.ui, &ui_settings, &mut actions);
+            } else {
+                ui::controls::show(&ctx, &player_state, &mut self.ui, menu_open, side_panel_w, &ui_settings, &mut actions);
+                ui::overlay::volume(&ctx, &player_state, menu_open, side_panel_w, &ui_settings, volume_hint, &mut actions);
+                ui::overlay::center_play(&ctx, &player_state, side_panel_w, &ui_settings, &mut actions);
+                ui::overlay::playlist_panel(&ctx, &player_state, &mut self.ui, side_panel_w, &ui_settings, &mut actions);
+            }
             ui::menu::show_context_menu(&ctx, &player_state, &mut self.ui, &mut actions);
             ui::settings::show(&ctx, &mut self.ui, &mut actions);
             if let Some((text, _)) = &notice {
@@ -350,6 +483,9 @@ impl WindowState {
                     egui::StrokeKind::Inside,
                 );
             }
+            if let Some(dir) = resize_edge {
+                ctx.set_cursor_icon(resize_cursors(dir).1);
+            }
             // Last, so egui's own scroll areas (menus) get the wheel before the volume does.
             // With the settings window open, or the pointer over a menu, leave volume alone.
             if !self.ui.settings_open && !(self.ui.menu_open && ctx.is_pointer_over_egui()) {
@@ -359,24 +495,44 @@ impl WindowState {
         if self.egui_ctx.memory(|memory| memory.layer_ids().ne(layers_before)) {
             self.egui_ctx.request_repaint();
         }
+        // If egui started handling a pointer click/drag (such as the seek bar or a button),
+        // cancel any pending video-area click so releasing never toggles pause.
+        if self.egui_ctx.egui_is_using_pointer() || !actions.is_empty() {
+            self.pointer.pressed = None;
+            self.pointer.dragged = false;
+        }
         let egui::FullOutput {
             platform_output,
             mut textures_delta,
             shapes,
             pixels_per_point,
-            ..
+            viewport_output,
         } = full_output;
+        let repaint_delay = viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|output| output.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        if repaint_delay.is_zero() {
+            self.next_repaint = None;
+            self.window.request_redraw();
+        } else if repaint_delay < Duration::from_secs(3600) {
+            self.next_repaint = Some(Instant::now() + repaint_delay);
+        } else {
+            self.next_repaint = None;
+        }
         self.egui_state
             .handle_platform_output(&self.window, platform_output);
         let clipped = self.egui_ctx.tessellate(shapes, pixels_per_point);
 
         let size = self.window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
-        self.backend.set_viewport(width, height);
+        let side_px = (side_panel_w as f64 * scale).round() as u32;
+        let video_w = width.saturating_sub(side_px).max(1);
+        self.backend.set_viewport(video_w, height);
         unsafe {
             use glow::HasContext;
             self.gl.viewport(0, 0, width as i32, height as i32);
-            if player_state.loaded {
+            if show_video {
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
             } else {
                 let bg = palette.bg_bottom;
@@ -389,11 +545,13 @@ impl WindowState {
             }
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
-        if let Err(error) = self.backend.render(RenderTarget {
-            fbo: 0,
-            width: width as i32,
-            height: height as i32,
-        }) {
+        if show_video
+            && let Err(error) = self.backend.render(RenderTarget {
+                fbo: 0,
+                width: video_w as i32,
+                height: height as i32,
+            })
+        {
             log::warn!("render failed: {error}");
         }
         self.painter.paint_and_update_textures(
@@ -405,7 +563,9 @@ impl WindowState {
         if let Err(error) = self.surface.swap_buffers(&self.context) {
             log::warn!("swap_buffers failed: {error}");
         }
-        self.backend.report_swap();
+        if show_video {
+            self.backend.report_swap();
+        }
 
         if !self.first_frame_reported {
             let state = self.backend.state();
@@ -424,6 +584,40 @@ impl WindowState {
         actions
     }
 
+    fn pointer_over_egui_now(&self) -> bool {
+        let Some(pos) = self.pointer.cursor else {
+            return false;
+        };
+        let scale = self.window.scale_factor();
+        let logical = egui::pos2((pos.x / scale) as f32, (pos.y / scale) as f32);
+        self.egui_ctx
+            .layer_id_at(logical)
+            .is_some_and(|layer| layer.order != egui::Order::Background)
+    }
+
+    fn is_in_playlist_area(&self, pos: PhysicalPosition<f64>) -> bool {
+        if !self.ui.playlist_open {
+            return false;
+        }
+        let scale = self.window.scale_factor();
+        let (lx, ly) = ((pos.x / scale) as f32, (pos.y / scale) as f32);
+        let screen_w = self.window.inner_size().width as f32 / scale as f32;
+        point_in_playlist(lx, ly, screen_w, self.ui.music_mode)
+    }
+
+    fn current_resize_edge(&self, pos: PhysicalPosition<f64>) -> Option<ResizeDirection> {
+        if self.window.fullscreen().is_some()
+            || self.window.is_maximized()
+            || self.ui.menu_open
+            || self.ui.settings_open
+        {
+            return None;
+        }
+        let size = self.window.inner_size();
+        let margin = RESIZE_MARGIN * self.window.scale_factor();
+        edge_direction(pos, size.width as f64, size.height as f64, margin)
+    }
+
     fn handle_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -439,6 +633,22 @@ impl WindowState {
         {
             return Vec::new();
         }
+        // Let the 8px outer window rim always win for resizing when windowed,
+        // before egui's hit-test padding around edge bars can swallow the press.
+        if let WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+            ..
+        } = event
+            && let Some(pos) = self.pointer.cursor
+            && let Some(direction) = self.current_resize_edge(pos)
+        {
+            self.pointer.pressed = None;
+            self.pointer.dragged = false;
+            self.pointer.resizing = true;
+            let _ = self.window.drag_resize_window(direction);
+            return Vec::new();
+        }
         let egui_response = if matches!(event, WindowEvent::RedrawRequested) {
             None
         } else {
@@ -450,6 +660,7 @@ impl WindowState {
         let egui_consumed = egui_response
             .as_ref()
             .is_some_and(|response| response.consumed);
+        let over_egui_now = self.pointer_over_egui_now();
         let mut actions = Vec::new();
         match event {
             WindowEvent::CloseRequested => actions.push(UiAction::CloseWindow),
@@ -472,12 +683,25 @@ impl WindowState {
                     self.pointer.pressed = None;
                     self.pointer.dragged = false;
                     self.pointer.resizing = false;
+                    self.pointer.resize_edge = None;
                     self.ui.seek_target = None;
+                    self.ui.playlist_drag = None;
                 }
                 self.window.request_redraw();
             }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer.resize_edge = None;
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer.cursor = Some(*position);
+                let edge = self.current_resize_edge(*position);
+                if edge != self.pointer.resize_edge {
+                    self.pointer.resize_edge = edge;
+                    self.window.set_cursor(
+                        edge.map(|dir| resize_cursors(dir).0).unwrap_or(CursorIcon::Default),
+                    );
+                    self.window.request_redraw();
+                }
                 if let Some(pressed) = self.pointer.pressed {
                     if !self.pointer.dragged
                         && !self.pointer.resizing
@@ -503,27 +727,14 @@ impl WindowState {
             } => {
                 if *state == ElementState::Pressed {
                     match button {
-                        MouseButton::Left if !egui_consumed => {
+                        MouseButton::Left if !egui_consumed && !over_egui_now => {
                             self.pointer.pressed = None;
                             self.pointer.dragged = false;
                             self.pointer.resizing = false;
                             // A click on the video only closes an open context
                             // menu; it must not pause the video as well.
-                            let pos = self.pointer.cursor.filter(|_| !self.ui.menu_open);
-                            if let Some(pos) = pos {
-                                let size = self.window.inner_size();
-                                let margin = 6.0 * self.window.scale_factor();
-                                let direction = if self.window.fullscreen().is_none() {
-                                    edge_direction(pos, size.width as f64, size.height as f64, margin)
-                                } else {
-                                    None
-                                };
-                                if let Some(direction) = direction {
-                                    self.pointer.resizing = true;
-                                    let _ = self.window.drag_resize_window(direction);
-                                } else {
-                                    self.pointer.pressed = Some(pos);
-                                }
+                            if let Some(pos) = self.pointer.cursor.filter(|_| !self.ui.menu_open) {
+                                self.pointer.pressed = Some(pos);
                             }
                         }
                         MouseButton::Middle => actions.push(UiAction::ToggleFullscreen),
@@ -549,7 +760,7 @@ impl WindowState {
                             if let Some(pressed) = self.pointer.pressed.take() {
                                 let was_drag = self.pointer.dragged;
                                 self.pointer.dragged = false;
-                                if !was_drag {
+                                if !was_drag && !egui_consumed && !over_egui_now {
                                     let now = Instant::now();
                                     let scale = self.window.scale_factor();
                                     let near = |last: PhysicalPosition<f64>| {
@@ -588,16 +799,22 @@ impl WindowState {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                // Files dropped together become one playlist; a separate drop replaces it.
-                let append = self
+                // Multi-file drops arrive in one burst (<200ms); drops onto the
+                // playlist append without interrupting current playback, while
+                // drops onto the main area play immediately.
+                let batch_append = self
                     .pointer
                     .last_drop
-                    .is_some_and(|last| last.elapsed() < Duration::from_secs(1));
+                    .is_some_and(|last| last.elapsed() < Duration::from_millis(200));
                 self.pointer.last_drop = Some(Instant::now());
+                let drop_pos = live_cursor_pos(&self.window).or(self.pointer.cursor);
+                let in_playlist = drop_pos.is_some_and(|pos| self.is_in_playlist_area(pos));
+                let has_media = self.backend.state().loaded || !self.backend.state().playlist.is_empty();
                 let path = path.to_string_lossy().into_owned();
-                let command = if append {
+                let command = if batch_append || (in_playlist && has_media) {
                     PlayerCommand::OpenAdd(path)
                 } else {
+                    self.ui.music_override = None;
                     PlayerCommand::Open(path)
                 };
                 self.backend.command(command);
@@ -611,6 +828,61 @@ impl WindowState {
         }
         actions
     }
+}
+
+fn point_in_playlist(lx: f32, ly: f32, screen_w: f32, music_mode: bool) -> bool {
+    if music_mode {
+        ly >= 170.0
+    } else {
+        let panel_w = 260.0_f32.min((screen_w * 0.45).max(160.0));
+        lx >= screen_w - panel_w && ly >= 36.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn live_cursor_pos(window: &Window) -> Option<PhysicalPosition<f64>> {
+    use std::ffi::{c_int, c_uint, c_ulong, c_void};
+    use std::sync::OnceLock;
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
+    type QueryFn = unsafe extern "C" fn(
+        *mut c_void, c_ulong, *mut c_ulong, *mut c_ulong,
+        *mut c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_uint,
+    ) -> c_int;
+    static FN: OnceLock<Option<QueryFn>> = OnceLock::new();
+    let query = (*FN.get_or_init(|| unsafe {
+        let lib = libloading::Library::new("libX11.so.6").ok()?;
+        let sym = *lib.get::<QueryFn>(b"XQueryPointer\0").ok()?;
+        std::mem::forget(lib);
+        Some(sym)
+    }))?;
+    let RawDisplayHandle::Xlib(d) = window.display_handle().ok()?.as_raw() else { return None; };
+    let RawWindowHandle::Xlib(w) = window.window_handle().ok()?.as_raw() else { return None; };
+    let (mut r, mut c, mut rx, mut ry, mut wx, mut wy, mut m) = (0, 0, 0, 0, 0, 0, 0);
+    let ok = unsafe { query(d.display?.as_ptr(), w.window, &mut r, &mut c, &mut rx, &mut ry, &mut wx, &mut wy, &mut m) };
+    (ok != 0).then(|| PhysicalPosition::new(wx as f64, wy as f64))
+}
+
+#[cfg(windows)]
+fn live_cursor_pos(window: &Window) -> Option<PhysicalPosition<f64>> {
+    use winit::raw_window_handle::RawWindowHandle;
+    #[repr(C)]
+    struct Point { x: i32, y: i32 }
+    unsafe extern "system" {
+        fn GetCursorPos(pt: *mut Point) -> i32;
+        fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
+    }
+    let RawWindowHandle::Win32(w) = window.window_handle().ok()?.as_raw() else { return None; };
+    let mut pt = Point { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) != 0 && ScreenToClient(w.hwnd.get(), &mut pt) != 0 } {
+        Some(PhysicalPosition::new(pt.x as f64, pt.y as f64))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn live_cursor_pos(_window: &Window) -> Option<PhysicalPosition<f64>> {
+    None
 }
 
 fn edge_direction(
@@ -633,6 +905,19 @@ fn edge_direction(
         (_, _, true, _) => Some(ResizeDirection::North),
         (_, _, _, true) => Some(ResizeDirection::South),
         _ => None,
+    }
+}
+
+fn resize_cursors(direction: ResizeDirection) -> (CursorIcon, egui::CursorIcon) {
+    match direction {
+        ResizeDirection::North => (CursorIcon::NResize, egui::CursorIcon::ResizeNorth),
+        ResizeDirection::South => (CursorIcon::SResize, egui::CursorIcon::ResizeSouth),
+        ResizeDirection::East => (CursorIcon::EResize, egui::CursorIcon::ResizeEast),
+        ResizeDirection::West => (CursorIcon::WResize, egui::CursorIcon::ResizeWest),
+        ResizeDirection::NorthEast => (CursorIcon::NeResize, egui::CursorIcon::ResizeNorthEast),
+        ResizeDirection::NorthWest => (CursorIcon::NwResize, egui::CursorIcon::ResizeNorthWest),
+        ResizeDirection::SouthEast => (CursorIcon::SeResize, egui::CursorIcon::ResizeSouthEast),
+        ResizeDirection::SouthWest => (CursorIcon::SwResize, egui::CursorIcon::ResizeSouthWest),
     }
 }
 
@@ -683,8 +968,9 @@ impl App {
                         state.window.request_redraw();
                     }
                 }
-                UiAction::OpenFile => self.pick_file(window_id, false),
-                UiAction::LoadSubtitle => self.pick_file(window_id, true),
+                UiAction::OpenFile => self.pick_file(window_id, false, false),
+                UiAction::AddFiles => self.pick_file(window_id, false, true),
+                UiAction::LoadSubtitle => self.pick_file(window_id, true, false),
                 UiAction::NewWindow => {
                     match WindowState::new(event_loop, None, self.proxy.clone(), self.start, self.hidden) {
                         Ok(state) => {
@@ -745,6 +1031,38 @@ impl App {
                             WindowLevel::Normal
                         });
                         state.window.request_redraw();
+                    }
+                }
+                UiAction::ToggleMusicMode => {
+                    if let Some(state) = self.windows.get_mut(&window_id) {
+                        let next = !state.ui.music_mode;
+                        state.ui.music_mode = next;
+                        state.ui.music_override = Some(next);
+                        state.window.request_redraw();
+                    }
+                }
+                UiAction::TogglePlaylist => {
+                    if let Some(state) = self.windows.get_mut(&window_id) {
+                        state.ui.playlist_open = !state.ui.playlist_open;
+                        state.window.request_redraw();
+                    }
+                }
+                UiAction::CycleLoopMode | UiAction::SetLoopMode(_) => {
+                    if let Some(state) = self.windows.get(&window_id) {
+                        let mode = match action {
+                            UiAction::SetLoopMode(m) => m,
+                            _ => state.backend.state().loop_mode.next(),
+                        };
+                        let mut updated = state.ui.settings;
+                        updated.loop_mode = mode;
+                        ui::settings::save(&updated);
+                        for (id, win) in self.windows.iter_mut() {
+                            win.ui.settings.loop_mode = mode;
+                            if *id == window_id {
+                                win.backend.command(PlayerCommand::SetLoopMode(mode));
+                            }
+                            win.window.request_redraw();
+                        }
                     }
                 }
                 UiAction::Screenshot => {
@@ -810,6 +1128,22 @@ impl App {
     }
 }
 
+fn probe_duration(path: &str) -> Option<f64> {
+    let mut cmd = std::process::Command::new("ffprobe");
+    cmd.args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let secs: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    (secs.is_finite() && secs > 0.0).then_some(secs)
+}
+
 fn screenshot_path() -> String {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -839,7 +1173,7 @@ fn resolve_cli_path(arg: &str) -> String {
 }
 
 impl App {
-    fn pick_file(&mut self, window: WindowId, subtitle: bool) {
+    fn pick_file(&mut self, window: WindowId, subtitle: bool, append: bool) {
         let Some(state) = self.windows.get_mut(&window) else {
             return;
         };
@@ -852,20 +1186,31 @@ impl App {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let dialog = rfd::FileDialog::new();
-            let path = if subtitle {
+            let paths = if subtitle {
                 dialog
                     .add_filter(&strings.filter_subtitle, &["ass", "ssa", "srt", "vtt", "sup"])
                     .pick_file()
+                    .into_iter()
+                    .collect()
             } else {
                 dialog
-                    .add_filter(&strings.filter_video, &["mp4", "mkv", "avi", "webm", "mov", "ts", "m2ts"])
+                    .add_filter(
+                        &strings.filter_media,
+                        &[
+                            "mp4", "mkv", "avi", "webm", "mov", "ts", "m2ts", "flv", "wmv",
+                            "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma", "ape",
+                            "alac", "aiff",
+                        ],
+                    )
                     .add_filter(&strings.filter_all, &["*"])
-                    .pick_file()
+                    .pick_files()
+                    .unwrap_or_default()
             };
             let _ = proxy.send_event(UserEvent::FilePicked {
                 window,
                 subtitle,
-                path,
+                append,
+                paths,
             });
         });
     }
@@ -880,6 +1225,7 @@ impl App {
         if let Some(window_id) = target {
             if let Some(state) = self.windows.get_mut(&window_id) {
                 if let Some(first) = request.paths.first() {
+                    state.ui.music_override = None;
                     state.backend.command(PlayerCommand::Open(first.clone()));
                     for path in request.paths.iter().skip(1) {
                         state.backend.command(PlayerCommand::OpenAdd(path.clone()));
@@ -923,7 +1269,10 @@ impl ApplicationHandler<UserEvent> for App {
         let mut paths = std::mem::take(&mut self.pending_paths);
         let first = if paths.is_empty() { None } else { Some(paths.remove(0)) };
         match WindowState::new(event_loop, first, self.proxy.clone(), self.start, self.hidden) {
-            Ok(state) => {
+            Ok(mut state) => {
+                for path in paths {
+                    state.backend.command(PlayerCommand::OpenAdd(path));
+                }
                 let window_id = state.window.id();
                 self.windows.insert(window_id, state);
                 self.active_window = Some(window_id);
@@ -941,19 +1290,6 @@ impl ApplicationHandler<UserEvent> for App {
                         .show();
                 }
                 event_loop.exit();
-                return;
-            }
-        }
-        for path in paths {
-            if let Ok(state) =
-                WindowState::new(event_loop, Some(path), self.proxy.clone(), self.start, self.hidden)
-            {
-                let window_id = state.window.id();
-                self.windows.insert(window_id, state);
-                self.active_window = Some(window_id);
-                if let Some(state) = self.windows.get(&window_id) {
-                    state.window.request_redraw();
-                }
             }
         }
     }
@@ -966,21 +1302,41 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::RemoteOpen(request) => self.handle_remote_open(_event_loop, request),
+            UserEvent::DurationProbed { window, path, duration } => {
+                if let Some(state) = self.windows.get_mut(&window) {
+                    state.ui.durations.insert(path, Some(duration));
+                    state.window.request_redraw();
+                }
+            }
             UserEvent::FilePicked {
                 window,
                 subtitle,
-                path,
+                append,
+                paths,
             } => {
                 if let Some(state) = self.windows.get_mut(&window) {
                     state.picking_file = false;
-                    if let Some(path) = path {
-                        let path = path.to_string_lossy().into_owned();
-                        let command = if subtitle {
-                            PlayerCommand::AddSubtitle(path)
-                        } else {
-                            PlayerCommand::Open(path)
-                        };
-                        state.backend.command(command);
+                    if subtitle {
+                        if let Some(path) = paths.into_iter().next() {
+                            state
+                                .backend
+                                .command(PlayerCommand::AddSubtitle(path.to_string_lossy().into_owned()));
+                            state.window.request_redraw();
+                        }
+                    } else if !paths.is_empty() {
+                        let loaded = state.backend.state().loaded;
+                        let mut iter = paths.into_iter().map(|p| p.to_string_lossy().into_owned());
+                        if !append || !loaded {
+                            if !append {
+                                state.ui.music_override = None;
+                            }
+                            if let Some(first) = iter.next() {
+                                state.backend.command(PlayerCommand::Open(first));
+                            }
+                        }
+                        for path in iter {
+                            state.backend.command(PlayerCommand::OpenAdd(path));
+                        }
                         state.window.request_redraw();
                     }
                 }
@@ -1004,8 +1360,26 @@ impl ApplicationHandler<UserEvent> for App {
         self.handle_actions(event_loop, window_id, actions);
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        // Event-driven: video frames and input wake us through EventLoopProxy.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut earliest: Option<Instant> = None;
+        for state in self.windows.values_mut() {
+            if let Some(deadline) = state.next_repaint {
+                if now >= deadline {
+                    state.next_repaint = None;
+                    state.window.request_redraw();
+                } else {
+                    earliest = Some(match earliest {
+                        Some(best) => best.min(deadline),
+                        None => deadline,
+                    });
+                }
+            }
+        }
+        match earliest {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
     }
 }
 
@@ -1074,7 +1448,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_cli_path, PointerState};
+    use super::{edge_direction, point_in_playlist, resolve_cli_path, PointerState};
+    use winit::dpi::PhysicalPosition;
+    use winit::window::ResizeDirection;
 
     #[test]
     fn x11_wheel_release_is_an_echo_but_a_new_notch_is_not() {
@@ -1100,5 +1476,24 @@ mod tests {
         let resolved = resolve_cli_path("video.mp4");
         assert!(std::path::Path::new(&resolved).is_absolute());
         assert!(resolved.ends_with("video.mp4"));
+    }
+
+    #[test]
+    fn detects_all_eight_resize_edges_and_ignores_interior() {
+        let (w, h, m) = (960.0, 540.0, 8.0);
+        let at = |x, y| edge_direction(PhysicalPosition::new(x, y), w, h, m);
+        assert_eq!(at(2.0, 2.0), Some(ResizeDirection::NorthWest));
+        assert_eq!(at(958.0, 2.0), Some(ResizeDirection::NorthEast));
+        assert_eq!(at(2.0, 538.0), Some(ResizeDirection::SouthWest));
+        assert_eq!(at(958.0, 538.0), Some(ResizeDirection::SouthEast));
+        assert_eq!(at(480.0, 4.0), Some(ResizeDirection::North));
+        assert_eq!(at(480.0, 536.0), Some(ResizeDirection::South));
+        assert_eq!(at(4.0, 270.0), Some(ResizeDirection::West));
+        assert_eq!(at(956.0, 270.0), Some(ResizeDirection::East));
+        assert_eq!(at(480.0, 270.0), None);
+        assert!(point_in_playlist(950.0, 200.0, 1100.0, false));
+        assert!(!point_in_playlist(500.0, 200.0, 1100.0, false));
+        assert!(point_in_playlist(200.0, 220.0, 540.0, true));
+        assert!(!point_in_playlist(200.0, 100.0, 540.0, true));
     }
 }

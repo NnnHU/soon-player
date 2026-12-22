@@ -8,7 +8,7 @@
   <a href="README.md">简体中文</a> · <strong>English</strong>
 </p>
 
-**Soon Player** (command `soon-player`) is a native, lightweight, focused cross-platform video player.
+**Soon Player** (command `soon-player`) is a native, lightweight, focused cross-platform video & audio player.
 
 The name comes from “Soon” and its Chinese homophone **瞬** (shùn): instant, fast; it also stands for being simple, focused, and opening a file and watching right away.  
 The whole UI is drawn with Rust + `egui` / `winit` / `glutin` / OpenGL — **no Electron/Tauri/WebView, and no mpv uosc/Lua configuration is loaded**; `libmpv` is loaded dynamically and wrapped behind a replaceable `PlayerBackend` trait.
@@ -38,8 +38,10 @@ Get the latest builds from [GitHub Releases](https://github.com/NnnHU/soon-playe
 - **Native borderless interaction**: drag the video to move the window, click to play/pause, double-click for fullscreen, 8-direction edge resizing, always-on-top, high-contrast focus border.
 - **Responsive controls**: the mouse wheel changes volume (5 per notch, max 200, unmutes automatically), `Shift` + wheel seeks precisely; dragging the seek bar previews on keyframes and lands exactly on release.
 - **Multi-window & single-instance IPC**: one process manages several independent windows (`Ctrl+N`); running `soon-player video.mp4` again reuses the existing window (relative paths are resolved), `--new-window` forces a new window.
+- **Music Mode (clean audio player)**: playing audio-only files (MP3, FLAC, WAV, OGG, M4A, AAC, OPUS, etc.) automatically hides the video canvas and shrinks into a compact ink-wash music bar; when a playlist mixes audio and video, it stays uniformly in Video Mode without bouncing back and forth; toggle manually any time via the bar button, context menu, or `Ctrl+M`.
+- **Playlist & loop modes**: docks to the **right of the video viewport** in Video Mode (expanding the window without covering the video) and **below the main card** in Music Mode, dismissible via `×`, `Esc`, `L`, or the toggle button; dropping files on the main area plays immediately, dropping on the playlist appends without interrupting playback, and items can be reordered by mouse drag; supports persisted **Off / Loop All / Loop One** (`R`).
 - **Full playback**: video/audio/subtitle track selection and disabling, external subtitles, chapters, speed, aspect ratio, rotation, audio/subtitle delay, screenshots with verified results, multi-file drag-and-drop (files dropped together within 1 s become a playlist), NVDEC / `hwdec=auto-safe` hardware decoding.
-- **Customizable UI**: Settings (`F10` / `Ctrl+,` / the Settings button) toggle 12 UI elements; zero idle repaints while paused.
+- **Customizable UI**: Settings (`F10` / `Ctrl+,` / the Settings button) toggle individual controls and automatic Music Mode; zero idle repaints while paused.
 
 ---
 
@@ -90,11 +92,13 @@ See the [build, system files & release guide (Chinese)](docs/BUILD_AND_RELEASE.m
 | `M` | Mute / unmute |
 | `[` / `]` / `Backspace` | Slower / faster / reset to 1.0x |
 | `PgUp` / `PgDn` | Previous / next playlist entry |
+| `L` / `R` | Toggle playlist drawer / cycle loop mode (Off → All → One) |
+| `Ctrl`/`Cmd` + `M` | Toggle Music Mode / Video Mode |
 | `F` / `Enter` / `F11` / double-click / middle-click | Toggle fullscreen (`Esc` exits) |
 | `F5` | Screenshot to `Pictures/soon-player-<epoch_ms>.png` |
 | `Ctrl`/`Cmd` + `O` / `N` / `W` / `T` | Open file / new window / close window / always on top |
 | `F10` / `Ctrl`/`Cmd` + `,` | Open or close Settings |
-| Drag video / drag title bar / 6 px window edge | Move window / 8-direction resize |
+| Drag video / drag title bar / 8 px window edge | Move window / 8-direction resize |
 | `Q` | Quit all windows |
 
 ---
@@ -114,7 +118,7 @@ soon/
     ├── Cargo.toml
     ├── build.rs                   # embeds .ico into the Windows .exe at build time
     ├── README.md                  # detailed manual and test history (Chinese)
-    ├── src/                       # handwritten Rust source (4,732 lines)
+    ├── src/                       # handwritten Rust source (5,540 lines)
     ├── assets/                    # bundled font, 14-language strings (i18n/locales.json), ink icon assets
     ├── packaging/                 # linux / windows / macos packaging and install/uninstall scripts
     └── tools/                     # line-count check, startup benchmark, icon generator
@@ -143,7 +147,7 @@ Environment: Ubuntu 24.04 X11, NVIDIA GTX 1070, 1080p H.264.
 | Process wall (start → first frame → exit) | ~2141 ms | **~841 ms** (~2.5×) |
 | Window appears | — | **~25–30 ms** |
 | Re-open (single-instance hand-off) | — | **2–4 ms** (excludes server-side load/decode) |
-| Handwritten code | 11,111 lines | **4,732 lines (42.6%, −57.4%)** |
+| Handwritten code | 11,111 lines | **5,540 lines (49.9%, −50.1%)** |
 
 > Note: the cold first frame is bound by the inherent libmpv + OpenGL initialisation cost and did not reach 2×; this is reported honestly rather than inflated.
 

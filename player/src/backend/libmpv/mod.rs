@@ -13,7 +13,8 @@ use glutin::display::Display;
 use libloading::Library;
 
 use crate::player::{
-    Chapter, PlayerBackend, PlayerCommand, PlayerEvent, PlayerState, RenderTarget, Track, TrackKind,
+    Chapter, LoopMode, PlayerBackend, PlayerCommand, PlayerEvent, PlayerState, PlaylistItem,
+    RenderTarget, Track, TrackKind,
 };
 
 use self::ffi::*;
@@ -37,6 +38,8 @@ const OBSERVED: &[(&str, MpvFormat)] = &[
     ("media-title", MPV_FORMAT_STRING),
     ("track-list", MPV_FORMAT_STRING),
     ("chapter-list", MPV_FORMAT_STRING),
+    ("playlist", MPV_FORMAT_STRING),
+    ("playlist-pos", MPV_FORMAT_INT64),
 ];
 
 /// What the client thread shares with the UI thread. libmpv requires that the
@@ -203,7 +206,7 @@ fn spawn_client_thread(
         .name("soon-player-mpv".to_owned())
         .spawn(move || {
             let handle = address as *mut MpvHandle;
-            let mut json = (String::new(), String::new());
+            let mut json = (String::new(), String::new(), String::new());
             let mut pending_screenshots: HashMap<u64, String> = HashMap::new();
             let mut next_reply_id: u64 = 1;
             let mut last_revision = 0;
@@ -277,6 +280,18 @@ fn spawn_client_thread(
                             // Clear JSON caches so reopening the same file re-parses tracks/chapters.
                             json.0.clear();
                             json.1.clear();
+                            json.2.clear();
+                        }
+                        if let PlayerCommand::SetLoopMode(mode) = command {
+                            state.loop_mode = mode;
+                            let (lf, lp) = match mode {
+                                LoopMode::Off => ("no", "no"),
+                                LoopMode::One => ("inf", "no"),
+                                LoopMode::All => ("no", "inf"),
+                            };
+                            send(&api, handle, 0, &["set".into(), "loop-file".into(), lf.into()]);
+                            send(&api, handle, 0, &["set".into(), "loop-playlist".into(), lp.into()]);
+                            continue;
                         }
                         let reply_id = if let PlayerCommand::Screenshot(ref path) = command {
                             let id = next_reply_id;
@@ -309,7 +324,7 @@ fn spawn_client_thread(
 /// Returns whether `state` changed.
 unsafe fn apply_property(
     state: &mut PlayerState,
-    json: &mut (String, String),
+    json: &mut (String, String, String),
     event: *mut MpvEvent,
 ) -> bool {
     // SAFETY: PROPERTY_CHANGE events carry an `mpv_event_property`.
@@ -356,28 +371,35 @@ unsafe fn apply_property(
             }
         }};
     }
-    if name == b"track-list" || name == b"chapter-list" {
+    if matches!(name, b"track-list" | b"chapter-list" | b"playlist") {
         let Some(text) = text() else {
             return false;
         };
-        let (cache, is_tracks) = if name == b"track-list" {
-            (&mut json.0, true)
-        } else {
-            (&mut json.1, false)
+        let cache = match name {
+            b"track-list" => &mut json.0,
+            b"chapter-list" => &mut json.1,
+            _ => &mut json.2,
         };
         if *cache == text {
             return false;
         }
         *cache = text;
-        if is_tracks {
-            state.tracks = parse_tracks(cache);
-        } else {
-            state.chapters = parse_chapters(cache);
+        match name {
+            b"track-list" => state.tracks = parse_tracks(cache),
+            b"chapter-list" => state.chapters = parse_chapters(cache),
+            _ => state.playlist = parse_playlist(cache),
         }
         return true;
     }
     match name {
-        b"time-pos" => set!(state.time, number()),
+        b"time-pos" => {
+            if let Some(value) = number()
+                && ((state.time - value).abs() >= 0.05 || (value == 0.0 && state.time != 0.0))
+            {
+                state.time = value;
+                return true;
+            }
+        }
         b"duration" => set!(state.duration, number()),
         b"volume" => set!(state.volume, number()),
         b"speed" => set!(state.speed, number()),
@@ -402,10 +424,12 @@ unsafe fn apply_property(
                 state.chapters.clear();
                 json.0.clear();
                 json.1.clear();
+                json.2.clear();
                 return true;
             }
             set!(state.idle, Some(idle));
         }
+        b"playlist-pos" => set!(state.playlist_pos, number().map(|v| v as i64)),
         b"width" => set!(state.width, number().map(|value| value.max(0.0) as u32)),
         b"height" => set!(state.height, number().map(|value| value.max(0.0) as u32)),
         b"hwdec-current" => set!(state.hwdec, text()),
@@ -468,20 +492,42 @@ fn command_args(command: PlayerCommand, state: &mut PlayerState) -> Vec<String> 
             arg(&["loadfile", &path, "replace"])
         }
         PlayerCommand::OpenAdd(path) => arg(&["loadfile", &path, "append"]),
-        PlayerCommand::TogglePause => arg(&["cycle", "pause"]),
-        PlayerCommand::SetPaused(paused) => arg(&["set", "pause", if paused { "yes" } else { "no" }]),
-        PlayerCommand::SeekAbsolute(time) => arg(&["seek", &format!("{time:.3}"), "absolute+exact"]),
+        PlayerCommand::TogglePause => {
+            state.paused = !state.paused;
+            arg(&["cycle", "pause"])
+        }
+        PlayerCommand::SetPaused(paused) => {
+            state.paused = paused;
+            arg(&["set", "pause", if paused { "yes" } else { "no" }])
+        }
+        PlayerCommand::SeekAbsolute(time) => {
+            state.time = time.clamp(0.0, state.duration.max(0.0));
+            arg(&["seek", &format!("{time:.3}"), "absolute+exact"])
+        }
         // Keyframes only while the bar is dragged: an exact seek per frame would
         // decode from the previous keyframe dozens of times a second.
-        PlayerCommand::SeekPreview(time) => arg(&["seek", &format!("{time:.3}"), "absolute"]),
+        PlayerCommand::SeekPreview(time) => {
+            state.time = time.clamp(0.0, state.duration.max(0.0));
+            arg(&["seek", &format!("{time:.3}"), "absolute"])
+        }
         // Exact, or on a long-GOP file "5 seconds" can land 10 seconds away.
         PlayerCommand::SeekRelative(delta) => arg(&["seek", &format!("{delta:.3}"), "relative+exact"]),
         PlayerCommand::SetVolume(volume) => {
-            arg(&["set", "volume", &format!("{:.1}", volume.clamp(0.0, 200.0))])
+            let clamped = volume.clamp(0.0, 200.0);
+            state.volume = clamped;
+            state.muted = false;
+            arg(&["set", "volume", &format!("{clamped:.1}")])
         }
         // mpv applies `add` itself, so fast repeated changes never start from a stale value.
-        PlayerCommand::AddVolume(delta) => arg(&["add", "volume", &format!("{delta:.1}")]),
-        PlayerCommand::ToggleMute => arg(&["cycle", "mute"]),
+        PlayerCommand::AddVolume(delta) => {
+            state.volume = (state.volume + delta).clamp(0.0, 200.0);
+            state.muted = false;
+            arg(&["add", "volume", &format!("{delta:.1}")])
+        }
+        PlayerCommand::ToggleMute => {
+            state.muted = !state.muted;
+            arg(&["cycle", "mute"])
+        }
         PlayerCommand::SetSpeed(speed) => {
             let speed = speed.clamp(0.1, 10.0);
             state.speed = speed;
@@ -505,6 +551,14 @@ fn command_args(command: PlayerCommand, state: &mut PlayerState) -> Vec<String> 
         PlayerCommand::Screenshot(path) => arg(&["screenshot-to-file", &path]),
         PlayerCommand::Next => arg(&["playlist-next"]),
         PlayerCommand::Prev => arg(&["playlist-prev"]),
+        PlayerCommand::PlaylistPlay(index) => arg(&["set", "playlist-pos", &index.to_string()]),
+        PlayerCommand::PlaylistRemove(index) => arg(&["playlist-remove", &index.to_string()]),
+        PlayerCommand::PlaylistMove(from, dest) => {
+            let mpv_to = if dest > from { dest + 1 } else { dest };
+            arg(&["playlist-move", &from.to_string(), &mpv_to.to_string()])
+        }
+        PlayerCommand::PlaylistClear => arg(&["playlist-clear"]),
+        PlayerCommand::SetLoopMode(_) => Vec::new(),
         PlayerCommand::Stop => {
             // mpv makes time-pos, duration and media-title unavailable after a
             // stop, so clear what was mirrored from the file that just closed.
@@ -528,6 +582,29 @@ fn file_name(path: &str) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_owned())
+}
+
+fn parse_playlist(json: &str) -> Vec<PlaylistItem> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let filename = item.get("filename")?.as_str()?.to_owned();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| file_name(&filename));
+            let current = item.get("current").and_then(|v| v.as_bool()).unwrap_or(false);
+            Some(PlaylistItem { filename, title, current })
+        })
+        .collect()
 }
 
 fn parse_chapters(json: &str) -> Vec<Chapter> {
@@ -600,7 +677,8 @@ impl PlayerBackend for LibmpvBackend {
     }
 
     fn command(&mut self, command: PlayerCommand) {
-        // Feedback that should not wait for the next event round.
+        // Optimistic UI feedback so clicks/keys/wheel reflect on the very next frame
+        // instead of waiting for a 3-thread round trip through mpv core.
         match &command {
             PlayerCommand::Open(path) => {
                 self.state.path = path.clone();
@@ -608,6 +686,34 @@ impl PlayerBackend for LibmpvBackend {
                 self.state.loaded = false;
             }
             PlayerCommand::Stop => self.state.loaded = false,
+            PlayerCommand::TogglePause => self.state.paused = !self.state.paused,
+            PlayerCommand::SetPaused(paused) => self.state.paused = *paused,
+            PlayerCommand::ToggleMute => self.state.muted = !self.state.muted,
+            PlayerCommand::SetVolume(v) => {
+                self.state.volume = v.clamp(0.0, 200.0);
+                self.state.muted = false;
+            }
+            PlayerCommand::AddVolume(d) => {
+                self.state.volume = (self.state.volume + d).clamp(0.0, 200.0);
+                self.state.muted = false;
+            }
+            PlayerCommand::SetSpeed(s) => self.state.speed = s.clamp(0.1, 10.0),
+            PlayerCommand::AddSpeed(d) => self.state.speed = (self.state.speed + d).clamp(0.1, 10.0),
+            PlayerCommand::SeekAbsolute(t) | PlayerCommand::SeekPreview(t) => {
+                self.state.time = t.clamp(0.0, self.state.duration.max(0.0));
+            }
+            PlayerCommand::SetLoopMode(mode) => self.state.loop_mode = *mode,
+            PlayerCommand::PlaylistMove(from, dest)
+                if *from < self.state.playlist.len()
+                    && *dest < self.state.playlist.len()
+                    && from != dest =>
+            {
+                let item = self.state.playlist.remove(*from);
+                self.state.playlist.insert(*dest, item);
+                if let Some(pos) = self.state.playlist.iter().position(|e| e.current) {
+                    self.state.playlist_pos = pos as i64;
+                }
+            }
             _ => {}
         }
         Shared::lock(&self.shared.commands).push(command);
@@ -677,6 +783,17 @@ mod tests {
     }
 
     #[test]
+    fn parses_playlist() {
+        let json = r#"[{"filename":"/music/a.mp3","current":true},{"filename":"/music/b.flac","title":"Song B"}]"#;
+        let list = parse_playlist(json);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].title, "a.mp3");
+        assert!(list[0].current);
+        assert_eq!(list[1].title, "Song B");
+        assert!(!list[1].current);
+    }
+
+    #[test]
     fn commands_become_mpv_arguments() {
         let mut state = PlayerState { speed: 1.0, ..Default::default() };
         let open = command_args(PlayerCommand::Open("/tmp/a b/视频.mp4".to_owned()), &mut state);
@@ -702,5 +819,7 @@ mod tests {
         assert_eq!(state.speed, 10.0);
         assert_eq!(command_args(PlayerCommand::SetSpeed(0.0), &mut state), ["set", "speed", "0.10"]);
         assert_eq!(state.speed, 0.1);
+        assert_eq!(command_args(PlayerCommand::PlaylistMove(0, 2), &mut state), ["playlist-move", "0", "3"]);
+        assert_eq!(command_args(PlayerCommand::PlaylistMove(3, 1), &mut state), ["playlist-move", "3", "1"]);
     }
 }

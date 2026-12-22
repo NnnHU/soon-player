@@ -1,5 +1,33 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoopMode {
+    #[default]
+    Off,
+    One,
+    All,
+}
+
+impl LoopMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistItem {
+    pub filename: String,
+    pub title: String,
+    pub current: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackKind {
     Video,
@@ -48,9 +76,37 @@ pub struct PlayerState {
     pub height: u32,
     pub tracks: Vec<Track>,
     pub chapters: Vec<Chapter>,
+    pub playlist: Vec<PlaylistItem>,
+    pub playlist_pos: i64,
+    pub loop_mode: LoopMode,
     pub eof: bool,
     pub idle: bool,
     pub hwdec: String,
+}
+
+impl PlayerState {
+    pub fn is_audio_only(&self) -> bool {
+        self.loaded
+            && !self.tracks.is_empty()
+            && !self.tracks.iter().any(|t| t.kind == TrackKind::Video)
+    }
+
+    pub fn has_video(&self) -> bool {
+        self.loaded && self.tracks.iter().any(|t| t.kind == TrackKind::Video)
+    }
+
+    pub fn playlist_has_video(&self) -> bool {
+        self.has_video() || self.playlist.iter().any(|item| is_video_path(&item.filename))
+    }
+}
+
+fn is_video_path(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "mkv" | "avi" | "webm" | "mov" | "ts" | "m2ts" | "flv" | "wmv"
+            | "m4v" | "mpg" | "mpeg" | "3gp" | "ogv" | "rmvb" | "vob" | "asf"
+    )
 }
 
 #[allow(dead_code)]
@@ -83,6 +139,11 @@ pub enum PlayerCommand {
     Screenshot(String),
     Next,
     Prev,
+    PlaylistPlay(usize),
+    PlaylistRemove(usize),
+    PlaylistMove(usize, usize),
+    PlaylistClear,
+    SetLoopMode(LoopMode),
     Stop,
     SetProperty(String, String),
     Command(Vec<String>),
@@ -206,5 +267,10 @@ mod tests {
         backend.command(PlayerCommand::SetVolume(120.0));
         assert_eq!(backend.state().volume, 120.0);
         assert!(matches!(backend.poll().as_slice(), [PlayerEvent::FileLoaded]));
+        let mut s = PlayerState::default();
+        s.playlist = vec![PlaylistItem { filename: "a.mp3".into(), title: String::new(), current: true }];
+        assert!(!s.playlist_has_video());
+        s.playlist.push(PlaylistItem { filename: "b.MKV".into(), title: String::new(), current: false });
+        assert!(s.playlist_has_video());
     }
 }

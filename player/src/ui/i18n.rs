@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::player::LoopMode;
 use super::InkTheme;
 
 const LOCALES_JSON: &str = include_str!("../../assets/i18n/locales.json");
@@ -14,38 +15,14 @@ pub enum Language {
     Auto,
     #[serde(alias = "zh-cn")]
     Zh,
-    ZhTw,
-    En,
-    Ja,
-    Es,
-    Fr,
-    De,
-    Pt,
-    Ru,
-    It,
-    Tr,
-    Pl,
-    Nl,
-    Id,
+    ZhTw, En, Ja, Es, Fr, De, Pt, Ru, It, Tr, Pl, Nl, Id,
 }
 
 impl Language {
     pub const ALL: [Self; 15] = [
-        Self::Auto,
-        Self::Zh,
-        Self::ZhTw,
-        Self::En,
-        Self::Ja,
-        Self::Es,
-        Self::Fr,
-        Self::De,
-        Self::Pt,
-        Self::Ru,
-        Self::It,
-        Self::Tr,
-        Self::Pl,
-        Self::Nl,
-        Self::Id,
+        Self::Auto, Self::Zh, Self::ZhTw, Self::En, Self::Ja,
+        Self::Es, Self::Fr, Self::De, Self::Pt, Self::Ru,
+        Self::It, Self::Tr, Self::Pl, Self::Nl, Self::Id,
     ];
 
     pub fn resolve(self) -> Lang {
@@ -71,39 +48,14 @@ impl Language {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
-    Zh,
-    ZhTw,
-    En,
-    Ja,
-    Es,
-    Fr,
-    De,
-    Pt,
-    Ru,
-    It,
-    Tr,
-    Pl,
-    Nl,
-    Id,
+    Zh, ZhTw, En, Ja, Es, Fr, De, Pt, Ru, It, Tr, Pl, Nl, Id,
 }
 
 impl Lang {
     #[cfg(test)]
     pub const ALL: [Self; 14] = [
-        Self::Zh,
-        Self::ZhTw,
-        Self::En,
-        Self::Ja,
-        Self::Es,
-        Self::Fr,
-        Self::De,
-        Self::Pt,
-        Self::Ru,
-        Self::It,
-        Self::Tr,
-        Self::Pl,
-        Self::Nl,
-        Self::Id,
+        Self::Zh, Self::ZhTw, Self::En, Self::Ja, Self::Es, Self::Fr, Self::De,
+        Self::Pt, Self::Ru, Self::It, Self::Tr, Self::Pl, Self::Nl, Self::Id,
     ];
 
     pub fn strings(self) -> &'static Strings {
@@ -134,6 +86,15 @@ impl Lang {
             InkTheme::Xuanzhi => &s.theme_xuanzhi,
             InkTheme::Yanzhi => &s.theme_yanzhi,
             InkTheme::Yuebai => &s.theme_yuebai,
+        }
+    }
+
+    pub fn loop_label(self, mode: LoopMode) -> &'static str {
+        let s = self.strings();
+        match mode {
+            LoopMode::Off => &s.loop_off,
+            LoopMode::One => &s.loop_one,
+            LoopMode::All => &s.loop_all,
         }
     }
 
@@ -243,20 +204,8 @@ fn detect_system_lang() -> Lang {
 
 #[derive(Deserialize)]
 struct LocaleBundle {
-    zh: Strings,
-    zh_tw: Strings,
-    en: Strings,
-    ja: Strings,
-    es: Strings,
-    fr: Strings,
-    de: Strings,
-    pt: Strings,
-    ru: Strings,
-    it: Strings,
-    tr: Strings,
-    pl: Strings,
-    nl: Strings,
-    id: Strings,
+    zh: Strings, zh_tw: Strings, en: Strings, ja: Strings, es: Strings, fr: Strings, de: Strings,
+    pt: Strings, ru: Strings, it: Strings, tr: Strings, pl: Strings, nl: Strings, id: Strings,
 }
 
 #[derive(Deserialize)]
@@ -334,9 +283,21 @@ pub struct Strings {
     pub screenshot_saved: String,
     pub screenshot_failed: String,
     pub cannot_play: String,
-    pub filter_video: String,
+    pub filter_media: String,
     pub filter_subtitle: String,
     pub filter_all: String,
+    pub music_mode: String,
+    pub video_mode: String,
+    pub auto_music_mode: String,
+    pub playlist: String,
+    pub playlist_empty: String,
+    pub playlist_add: String,
+    pub playlist_clear: String,
+    pub loop_mode: String,
+    pub loop_off: String,
+    pub loop_one: String,
+    pub loop_all: String,
+    pub ctrl_playlist: String,
 }
 
 #[cfg(test)]
@@ -345,23 +306,18 @@ mod tests {
 
     #[test]
     fn parses_system_locales() {
-        assert_eq!(parse_locale("zh_CN.UTF-8"), Some(Lang::Zh));
-        assert_eq!(parse_locale("zh_TW.UTF-8"), Some(Lang::ZhTw));
-        assert_eq!(parse_locale("zh-Hant-HK"), Some(Lang::ZhTw));
-        assert_eq!(parse_locale("ja_JP.UTF-8"), Some(Lang::Ja));
-        assert_eq!(parse_locale("es_ES.UTF-8"), Some(Lang::Es));
-        assert_eq!(parse_locale("fr_FR.UTF-8"), Some(Lang::Fr));
-        assert_eq!(parse_locale("de_DE.UTF-8"), Some(Lang::De));
-        assert_eq!(parse_locale("pt_BR.UTF-8"), Some(Lang::Pt));
-        assert_eq!(parse_locale("ru_RU.UTF-8"), Some(Lang::Ru));
-        assert_eq!(parse_locale("it_IT.UTF-8"), Some(Lang::It));
-        assert_eq!(parse_locale("tr_TR.UTF-8"), Some(Lang::Tr));
-        assert_eq!(parse_locale("pl_PL.UTF-8"), Some(Lang::Pl));
-        assert_eq!(parse_locale("nl_NL.UTF-8"), Some(Lang::Nl));
-        assert_eq!(parse_locale("id_ID.UTF-8"), Some(Lang::Id));
-        assert_eq!(parse_locale("en_US.UTF-8"), Some(Lang::En));
-        assert_eq!(parse_locale("C"), None);
-        assert_eq!(parse_locale(""), None);
+        for (raw, expected) in [
+            ("zh_CN.UTF-8", Some(Lang::Zh)), ("zh_TW.UTF-8", Some(Lang::ZhTw)),
+            ("zh-Hant-HK", Some(Lang::ZhTw)), ("ja_JP.UTF-8", Some(Lang::Ja)),
+            ("es_ES.UTF-8", Some(Lang::Es)), ("fr_FR.UTF-8", Some(Lang::Fr)),
+            ("de_DE.UTF-8", Some(Lang::De)), ("pt_BR.UTF-8", Some(Lang::Pt)),
+            ("ru_RU.UTF-8", Some(Lang::Ru)), ("it_IT.UTF-8", Some(Lang::It)),
+            ("tr_TR.UTF-8", Some(Lang::Tr)), ("pl_PL.UTF-8", Some(Lang::Pl)),
+            ("nl_NL.UTF-8", Some(Lang::Nl)), ("id_ID.UTF-8", Some(Lang::Id)),
+            ("en_US.UTF-8", Some(Lang::En)), ("C", None), ("", None),
+        ] {
+            assert_eq!(parse_locale(raw), expected);
+        }
     }
 
     #[test]

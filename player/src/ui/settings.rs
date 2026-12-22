@@ -61,6 +61,8 @@ pub fn show(ctx: &egui::Context, ui_state: &mut UiState, actions: &mut Vec<UiAct
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
+            let max_h = (ctx.content_rect().height() - 56.0).max(80.0);
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&s.language);
                 egui::ComboBox::from_id_salt("language-select")
@@ -117,10 +119,13 @@ pub fn show(ctx: &egui::Context, ui_state: &mut UiState, actions: &mut Vec<UiAct
             ui.checkbox(&mut settings.more, &s.ctrl_more);
             ui.checkbox(&mut settings.fullscreen, &s.ctrl_fullscreen);
             ui.checkbox(&mut settings.center_play, &s.ctrl_center_play);
+            ui.checkbox(&mut settings.playlist, &s.ctrl_playlist);
+            ui.checkbox(&mut settings.auto_music_mode, &s.auto_music_mode);
             ui.separator();
             if ui.button(&s.reset_default).clicked() {
                 settings = ControlSettings::default();
             }
+            });
         });
     if settings != before {
         save(&settings);

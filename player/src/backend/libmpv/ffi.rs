@@ -27,6 +27,7 @@ pub const MPV_RENDER_PARAM_API_TYPE: MpvRenderParamType = 1;
 pub const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: MpvRenderParamType = 2;
 pub const MPV_RENDER_PARAM_OPENGL_FBO: MpvRenderParamType = 3;
 pub const MPV_RENDER_PARAM_FLIP_Y: MpvRenderParamType = 4;
+pub const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: MpvRenderParamType = 12;
 
 #[repr(C)]
 pub struct MpvEvent {

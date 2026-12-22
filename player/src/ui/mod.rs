@@ -7,9 +7,10 @@ pub mod settings;
 pub mod theme;
 pub mod titlebar;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::player::{PlayerCommand, PlayerState};
+use crate::player::{LoopMode, PlayerCommand, PlayerState};
 use egui::Key;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,9 @@ pub struct ControlSettings {
     pub more: bool,
     pub fullscreen: bool,
     pub center_play: bool,
+    pub auto_music_mode: bool,
+    pub playlist: bool,
+    pub loop_mode: LoopMode,
 }
 
 impl Default for ControlSettings {
@@ -52,6 +56,9 @@ impl Default for ControlSettings {
             more: true,
             fullscreen: true,
             center_play: true,
+            auto_music_mode: true,
+            playlist: true,
+            loop_mode: LoopMode::Off,
         }
     }
 }
@@ -60,6 +67,7 @@ impl Default for ControlSettings {
 pub enum UiAction {
     Player(PlayerCommand),
     OpenFile,
+    AddFiles,
     LoadSubtitle,
     NewWindow,
     CloseWindow,
@@ -68,6 +76,10 @@ pub enum UiAction {
     ToggleFullscreen,
     ExitFullscreen,
     ToggleOnTop,
+    ToggleMusicMode,
+    TogglePlaylist,
+    CycleLoopMode,
+    SetLoopMode(LoopMode),
     Screenshot,
     OpenSettings,
     /// Hands the settings to every window so they stay in sync.
@@ -84,6 +96,12 @@ pub struct UiState {
     pub menu_pos: egui::Pos2,
     pub menu_just_opened: bool,
     pub settings_open: bool,
+    pub music_mode: bool,
+    pub music_override: Option<bool>,
+    pub playlist_open: bool,
+    pub playlist_drag: Option<usize>,
+    /// Cached track durations by playlist filename (`None` = probed/unavailable).
+    pub durations: HashMap<String, Option<f64>>,
     pub settings: ControlSettings,
     /// When the volume was last changed by the wheel or the keyboard.
     pub volume_changed: Option<Instant>,
@@ -193,6 +211,15 @@ pub fn shortcuts(ctx: &egui::Context, ui_blocked: bool) -> Vec<UiAction> {
         }
         if m.command && !m.alt && pressed(Key::T) {
             actions.push(UiAction::ToggleOnTop);
+        }
+        if no_mod && pressed(Key::L) {
+            actions.push(UiAction::TogglePlaylist);
+        }
+        if no_mod && pressed(Key::R) {
+            actions.push(UiAction::CycleLoopMode);
+        }
+        if m.command && !m.alt && pressed(Key::M) {
+            actions.push(UiAction::ToggleMusicMode);
         }
     });
     actions

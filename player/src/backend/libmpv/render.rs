@@ -106,6 +106,10 @@ impl GlRenderContext {
             internal_format: 0,
         };
         let mut flip_y: i32 = 1;
+        // Never block the UI/event-loop thread waiting for a video frame's PTS:
+        // mpv wakes us via update_callback when a new frame is due, while UI
+        // interactions redraw immediately with the current video frame.
+        let mut block_for_target_time: i32 = 0;
         let mut params = [
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -114,6 +118,10 @@ impl GlRenderContext {
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_FLIP_Y,
                 data: (&mut flip_y as *mut i32).cast(),
+            },
+            MpvRenderParam {
+                type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&mut block_for_target_time as *mut i32).cast(),
             },
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_INVALID,

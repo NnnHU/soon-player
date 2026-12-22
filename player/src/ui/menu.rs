@@ -1,5 +1,5 @@
 use egui::{Button, Key, RichText};
-use crate::player::{PlayerCommand, PlayerState, TrackKind};
+use crate::player::{LoopMode, PlayerCommand, PlayerState, TrackKind};
 
 use super::{ControlSettings, InkTheme, Lang, Language, UiAction, UiState};
 
@@ -28,6 +28,29 @@ fn item(
         actions.push(action);
         ui.close();
     }
+}
+
+fn radio_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    dot_color: egui::Color32,
+    width: f32,
+) -> bool {
+    let button = Button::new(RichText::new(label).size(13.0))
+        .frame(false)
+        .min_size(egui::vec2(width, 25.0));
+    let row = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(16, 0))
+        .show(ui, |ui| ui.add(button));
+    if selected {
+        ui.painter().circle_filled(
+            egui::pos2(row.response.rect.left() + 9.0, row.response.rect.center().y),
+            3.5,
+            dot_color,
+        );
+    }
+    row.inner.clicked()
 }
 
 pub fn track_items(
@@ -61,22 +84,7 @@ pub fn track_items(
         } else {
             title
         };
-        let button = Button::new(RichText::new(title).size(13.0))
-            .frame(false)
-            .min_size(egui::vec2(220.0, 25.0));
-        // A left margin leaves room for the marker of the track that is on.
-        let row = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(16, 0))
-            .show(ui, |ui| ui.add(button));
-        if track.selected {
-            // Painted, not written: the bundled fonts have no ● glyph.
-            ui.painter().circle_filled(
-                egui::pos2(row.response.rect.left() + 9.0, row.response.rect.center().y),
-                3.5,
-                ui.visuals().strong_text_color(),
-            );
-        }
-        if row.inner.clicked() {
+        if radio_item(ui, &title, track.selected, ui.visuals().strong_text_color(), 220.0) {
             // Clicking the track that is already on turns it off (hides subtitles).
             let command = if track.selected {
                 PlayerCommand::DisableTrack(kind)
@@ -93,12 +101,14 @@ pub fn build_menu(
     ui: &mut egui::Ui,
     state: &PlayerState,
     settings: &ControlSettings,
+    music_mode: bool,
     actions: &mut Vec<UiAction>,
 ) {
     let lang = settings.language.resolve();
     let s = lang.strings();
     ui.set_min_width(240.0);
     item(ui, &s.open_file, "Ctrl+O", true, UiAction::OpenFile, actions);
+    item(ui, &s.playlist_add, "", true, UiAction::AddFiles, actions);
     item(ui, &s.new_window, "Ctrl+N", true, UiAction::NewWindow, actions);
     item(ui, &s.settings_ellipsis, "Ctrl+,", true, UiAction::OpenSettings, actions);
     ui.separator();
@@ -113,6 +123,23 @@ pub fn build_menu(
     item(ui, &s.stop, "", state.loaded, UiAction::Player(PlayerCommand::Stop), actions);
     item(ui, &s.prev_file, "PgUp", true, UiAction::Player(PlayerCommand::Prev), actions);
     item(ui, &s.next_file, "PgDn", true, UiAction::Player(PlayerCommand::Next), actions);
+    item(ui, &s.playlist, "L", true, UiAction::TogglePlaylist, actions);
+    ui.menu_button(&s.loop_mode, |ui| {
+        for mode in [LoopMode::Off, LoopMode::One, LoopMode::All] {
+            if radio_item(ui, lang.loop_label(mode), mode == state.loop_mode, settings.theme.palette().accent, 170.0) {
+                actions.push(UiAction::SetLoopMode(mode));
+                ui.close();
+            }
+        }
+    });
+    item(
+        ui,
+        if music_mode { &s.video_mode } else { &s.music_mode },
+        "Ctrl+M",
+        true,
+        UiAction::ToggleMusicMode,
+        actions,
+    );
     ui.separator();
     ui.menu_button(&s.chapters, |ui| {
         if state.chapters.is_empty() {
@@ -232,20 +259,7 @@ pub fn build_menu(
     });
     ui.menu_button(&s.ink_theme, |ui| {
         for theme in InkTheme::ALL {
-            let button = Button::new(RichText::new(lang.theme_label(theme)).size(13.0))
-                .frame(false)
-                .min_size(egui::vec2(200.0, 25.0));
-            let row = egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(16, 0))
-                .show(ui, |ui| ui.add(button));
-            if theme == settings.theme {
-                ui.painter().circle_filled(
-                    egui::pos2(row.response.rect.left() + 9.0, row.response.rect.center().y),
-                    3.5,
-                    theme.palette().accent,
-                );
-            }
-            if row.inner.clicked() {
+            if radio_item(ui, lang.theme_label(theme), theme == settings.theme, theme.palette().accent, 200.0) {
                 actions.push(UiAction::SetTheme(theme));
                 ui.close();
             }
@@ -257,20 +271,7 @@ pub fn build_menu(
             .auto_shrink([true, true])
             .show(ui, |ui| {
                 for option in Language::ALL {
-                    let button = Button::new(RichText::new(lang.language_label(option)).size(13.0))
-                        .frame(false)
-                        .min_size(egui::vec2(190.0, 25.0));
-                    let row = egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(16, 0))
-                        .show(ui, |ui| ui.add(button));
-                    if option == settings.language {
-                        ui.painter().circle_filled(
-                            egui::pos2(row.response.rect.left() + 9.0, row.response.rect.center().y),
-                            3.5,
-                            settings.theme.palette().accent,
-                        );
-                    }
-                    if row.inner.clicked() {
+                    if radio_item(ui, lang.language_label(option), option == settings.language, settings.theme.palette().accent, 190.0) {
                         actions.push(UiAction::SetLanguage(option));
                         ui.close();
                     }
@@ -297,7 +298,7 @@ pub fn show_context_menu(
     let settings = ui_state.settings;
     let p = settings.theme.palette();
     let before = actions.len();
-    egui::Area::new(egui::Id::unique("context-menu"))
+    let area = egui::Area::new(egui::Id::unique("context-menu"))
         .fixed_pos(ui_state.menu_pos)
         .order(egui::Order::Foreground)
         .constrain_to(ctx.content_rect())
@@ -314,21 +315,22 @@ pub fn show_context_menu(
                         .max_height(max_height)
                         .max_width(300.0)
                         .auto_shrink([true, true])
-                        .show(ui, |ui| build_menu(ui, state, &settings, actions));
+                        .show(ui, |ui| build_menu(ui, state, &settings, ui_state.music_mode, actions));
                 });
         });
-    if actions.len() > before || ctx.input(|input| input.key_pressed(Key::Escape)) {
-        ui_state.menu_open = false;
-    } else if !ui_state.menu_just_opened
-        // Only primary/middle press outside dismisses the menu; never close on
-        // the right-button release of the very click that opened it.
+    let over_menu = ctx.input(|input| input.pointer.interact_pos()).is_some_and(|pos| {
+        area.response.rect.contains(pos)
+            || ctx.layer_id_at(pos).is_some_and(|layer| layer.order == egui::Order::Foreground)
+    });
+    let clicked_outside = !ui_state.menu_just_opened
+        && !over_menu
         && ctx.input(|input| {
             input.pointer.primary_pressed()
                 || input.pointer.button_pressed(egui::PointerButton::Middle)
-        })
-        && !ctx.is_pointer_over_egui()
-    {
+        });
+    if actions.len() > before || clicked_outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
         ui_state.menu_open = false;
+        ctx.request_repaint();
     }
     // The area only knows its own size one frame later; egui asks for that frame
     // itself, which is also when it moves the menu inside the window.
