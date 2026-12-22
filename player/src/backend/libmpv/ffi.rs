@@ -30,27 +30,15 @@ pub const MPV_RENDER_PARAM_FLIP_Y: MpvRenderParamType = 4;
 pub const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: MpvRenderParamType = 12;
 
 #[repr(C)]
-pub struct MpvEvent {
-    pub event_id: MpvEventId,
-    pub error: c_int,
-    pub reply_userdata: u64,
-    pub data: *mut c_void,
-}
+pub struct MpvEvent { pub event_id: MpvEventId, pub error: c_int, pub reply_userdata: u64, pub data: *mut c_void }
 
 #[repr(C)]
-pub struct MpvEventProperty {
-    pub name: *const c_char,
-    pub format: MpvFormat,
-    pub data: *mut c_void,
-}
+pub struct MpvEventProperty { pub name: *const c_char, pub format: MpvFormat, pub data: *mut c_void }
 
 #[repr(C)]
 pub struct MpvEventEndFile {
-    pub reason: c_int,
-    pub error: c_int,
-    pub playlist_entry_id: i64,
-    pub playlist_insert_id: i64,
-    pub playlist_insert_num_entries: c_int,
+    pub reason: c_int, pub error: c_int, pub playlist_entry_id: i64,
+    pub playlist_insert_id: i64, pub playlist_insert_num_entries: c_int,
 }
 
 /// `reason` of `MpvEventEndFile` when the file could not be played.
@@ -58,33 +46,21 @@ pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 #[repr(C)]
 pub struct MpvEventLogMessage {
-    pub prefix: *const c_char,
-    pub level: *const c_char,
-    pub text: *const c_char,
-    pub log_level: c_int,
+    pub prefix: *const c_char, pub level: *const c_char, pub text: *const c_char, pub log_level: c_int,
 }
 
 #[repr(C)]
-pub struct MpvRenderParam {
-    pub type_: MpvRenderParamType,
-    pub data: *mut c_void,
-}
+pub struct MpvRenderParam { pub type_: MpvRenderParamType, pub data: *mut c_void }
 
 #[repr(C)]
 pub struct MpvOpenglInitParams {
-    pub get_proc_address:
-        Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>,
+    pub get_proc_address: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>,
     pub get_proc_address_ctx: *mut c_void,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct MpvOpenglFbo {
-    pub fbo: c_int,
-    pub w: c_int,
-    pub h: c_int,
-    pub internal_format: c_int,
-}
+pub struct MpvOpenglFbo { pub fbo: c_int, pub w: c_int, pub h: c_int, pub internal_format: c_int }
 
 pub type RenderUpdateFn = Option<unsafe extern "C" fn(*mut c_void)>;
 
@@ -149,33 +125,31 @@ impl Api {
     }
 
     unsafe fn from_library(lib: &Library) -> Result<Self, String> {
-        unsafe fn sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
-            unsafe {
-                lib.get::<T>(name)
-                    .map(|symbol| *symbol)
-                    .map_err(|error| format!("缺少符号 {}: {error}", String::from_utf8_lossy(name)))
-            }
+        macro_rules! sym {
+            ($name:literal) => {
+                unsafe {
+                    lib.get(concat!($name, "\0").as_bytes())
+                        .map(|s| *s)
+                        .map_err(|e| format!("缺少符号 {}: {e}", $name))?
+                }
+            };
         }
         Ok(Self {
-            create: unsafe { sym(lib, b"mpv_create\0")? },
-            initialize: unsafe { sym(lib, b"mpv_initialize\0")? },
-            terminate_destroy: unsafe { sym(lib, b"mpv_terminate_destroy\0")? },
-            set_option_string: unsafe { sym(lib, b"mpv_set_option_string\0")? },
-            command_async: unsafe { sym(lib, b"mpv_command_async\0")? },
-            observe_property: unsafe { sym(lib, b"mpv_observe_property\0")? },
-            wait_event: unsafe { sym(lib, b"mpv_wait_event\0")? },
-            wakeup: unsafe { sym(lib, b"mpv_wakeup\0")? },
-            request_log_messages: unsafe { sym(lib, b"mpv_request_log_messages\0")? },
-            error_string: unsafe { sym(lib, b"mpv_error_string\0")? },
-            render_context_create: unsafe { sym(lib, b"mpv_render_context_create\0")? },
-            render_context_set_update_callback: unsafe {
-                sym(lib, b"mpv_render_context_set_update_callback\0")?
-            },
-            render_context_render: unsafe { sym(lib, b"mpv_render_context_render\0")? },
-            render_context_report_swap: unsafe {
-                sym(lib, b"mpv_render_context_report_swap\0")?
-            },
-            render_context_free: unsafe { sym(lib, b"mpv_render_context_free\0")? },
+            create: sym!("mpv_create"),
+            initialize: sym!("mpv_initialize"),
+            terminate_destroy: sym!("mpv_terminate_destroy"),
+            set_option_string: sym!("mpv_set_option_string"),
+            command_async: sym!("mpv_command_async"),
+            observe_property: sym!("mpv_observe_property"),
+            wait_event: sym!("mpv_wait_event"),
+            wakeup: sym!("mpv_wakeup"),
+            request_log_messages: sym!("mpv_request_log_messages"),
+            error_string: sym!("mpv_error_string"),
+            render_context_create: sym!("mpv_render_context_create"),
+            render_context_set_update_callback: sym!("mpv_render_context_set_update_callback"),
+            render_context_render: sym!("mpv_render_context_render"),
+            render_context_report_swap: sym!("mpv_render_context_report_swap"),
+            render_context_free: sym!("mpv_render_context_free"),
         })
     }
 

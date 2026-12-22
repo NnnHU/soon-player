@@ -6,13 +6,14 @@
 
 ## 1. 模块分层
 
-`player/src/` 共 18 个 Rust 源文件（总计 5,540 行），按职责严格划分为四层：
+`player/src/` 共 19 个 Rust 源文件（总计 4,696 行），按职责严格划分为四层：
 
 | 模块 | 职责 |
 | --- | --- |
 | `main.rs` | 极简入口，直接委托 `app::run()` |
 | `app.rs` | `winit` 事件循环（`ApplicationHandler`）、多窗口 `HashMap<WindowId, WindowState>`、OpenGL 上下文切换、鼠标/键盘/拖放输入、动作分发、窗口图标与 X11 `WM_CLASS` |
-| `ipc.rs` | 单实例本地通信（Unix Domain Socket / Windows Named Pipe），JSON 行协议 `{paths, new_window}`，`0600` 权限、2 秒读超时、16 并发连接上限 |
+| `ipc.rs` | 单实例本地通信（Unix Domain Socket / Windows Named Pipe），JSON 行协议 `{paths, new_window}`，`0600` 权限、2 秒读写超时、16 并发连接上限 |
+| `probe.rs` | 零依赖纯 Rust 媒体头时长探测（WAV/FLAC/MP4/OGG/MP3）+ `ffprobe` 回退与单一持久化后台队列 |
 | `player/backend.rs` | **后端抽象边界**：`PlayerState`、`PlayerCommand`、`PlayerEvent`、`RenderTarget`、`PlayerBackend` trait 与无依赖测试桩 `MockBackend` |
 | `backend/libmpv/` | 首个后端实现：`ffi.rs`（`libloading` 最小 C ABI）、`mod.rs`（客户端线程、属性监听、异步命令与回复）、`render.rs`（`mpv_render_context` OpenGL 集成） |
 | `ui/` | 纯 `egui` 自绘前端：`mod.rs`（配置结构/快捷键/滚轮）、`i18n.rs`（14 语言国际化）、`theme.rs`（5 套水墨配色）、`titlebar.rs`、`controls.rs`、`overlay.rs`（水墨山水背景/音量条/中心按钮/通知）、`menu.rs`、`settings.rs`、`icons.rs` |

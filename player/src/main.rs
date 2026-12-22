@@ -7,6 +7,7 @@ mod app;
 mod ipc;
 mod backend;
 mod player;
+mod probe;
 mod ui;
 
 fn main() {

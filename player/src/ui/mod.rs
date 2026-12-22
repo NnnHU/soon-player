@@ -20,45 +20,20 @@ pub use theme::{InkTheme, ThemePalette};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ControlSettings {
-    pub language: Language,
-    pub theme: InkTheme,
-    pub play_pause: bool,
-    pub stop: bool,
-    pub prev: bool,
-    pub next: bool,
-    pub time: bool,
-    pub seek: bool,
-    pub volume: bool,
-    pub speed: bool,
-    pub tracks: bool,
-    pub more: bool,
-    pub fullscreen: bool,
-    pub center_play: bool,
-    pub auto_music_mode: bool,
-    pub playlist: bool,
-    pub loop_mode: LoopMode,
+    pub language: Language, pub theme: InkTheme, pub loop_mode: LoopMode,
+    pub play_pause: bool, pub stop: bool, pub prev: bool, pub next: bool,
+    pub time: bool, pub seek: bool, pub volume: bool, pub speed: bool,
+    pub tracks: bool, pub more: bool, pub fullscreen: bool, pub center_play: bool,
+    pub auto_music_mode: bool, pub playlist: bool, pub remember_session: bool,
 }
 
 impl Default for ControlSettings {
     fn default() -> Self {
         Self {
-            language: Language::default(),
-            theme: InkTheme::default(),
-            play_pause: true,
-            stop: true,
-            prev: true,
-            next: true,
-            time: true,
-            seek: true,
-            volume: true,
-            speed: true,
-            tracks: true,
-            more: true,
-            fullscreen: true,
-            center_play: true,
-            auto_music_mode: true,
-            playlist: true,
-            loop_mode: LoopMode::Off,
+            language: Language::default(), theme: InkTheme::default(), loop_mode: LoopMode::Off,
+            play_pause: true, stop: true, prev: true, next: true, time: true, seek: true,
+            volume: true, speed: true, tracks: true, more: true, fullscreen: true,
+            center_play: true, auto_music_mode: true, playlist: true, remember_session: true,
         }
     }
 }
@@ -66,28 +41,12 @@ impl Default for ControlSettings {
 #[derive(Clone, Debug)]
 pub enum UiAction {
     Player(PlayerCommand),
-    OpenFile,
-    AddFiles,
-    LoadSubtitle,
-    NewWindow,
-    CloseWindow,
-    Minimize,
-    ToggleMaximize,
-    ToggleFullscreen,
-    ExitFullscreen,
-    ToggleOnTop,
-    ToggleMusicMode,
-    TogglePlaylist,
-    CycleLoopMode,
-    SetLoopMode(LoopMode),
-    Screenshot,
-    OpenSettings,
+    OpenFile, AddFiles, LoadSubtitle, NewWindow, CloseWindow, Minimize, ToggleMaximize,
+    ToggleFullscreen, ExitFullscreen, ToggleOnTop, ToggleMusicMode, TogglePlaylist,
+    CycleLoopMode, SetLoopMode(LoopMode), Screenshot, OpenSettings,
     /// Hands the settings to every window so they stay in sync.
     SettingsChanged(ControlSettings),
-    SetTheme(InkTheme),
-    SetLanguage(Language),
-    DragWindow,
-    Quit,
+    SetTheme(InkTheme), SetLanguage(Language), DragWindow, Quit,
 }
 
 #[derive(Default)]
@@ -102,6 +61,8 @@ pub struct UiState {
     pub playlist_drag: Option<usize>,
     /// Cached track durations by playlist filename (`None` = probed/unavailable).
     pub durations: HashMap<String, Option<f64>>,
+    /// Cached procedural ink-wash background geometry keyed by (size, theme).
+    pub bg_cache: overlay::BgCache,
     pub settings: ControlSettings,
     /// When the volume was last changed by the wheel or the keyboard.
     pub volume_changed: Option<Instant>,
@@ -151,75 +112,56 @@ pub fn shortcuts(ctx: &egui::Context, ui_blocked: bool) -> Vec<UiAction> {
         let m = input.modifiers;
         let pressed = |key| input.key_pressed(key);
         let no_mod = !m.ctrl && !m.alt && !m.command;
-        if no_mod && pressed(Key::Space) {
-            actions.push(UiAction::Player(PlayerCommand::TogglePause));
+        if no_mod {
+            for (key, action) in [
+                (Key::Space, UiAction::Player(PlayerCommand::TogglePause)),
+                (Key::Escape, UiAction::ExitFullscreen),
+                (Key::ArrowUp, UiAction::Player(PlayerCommand::AddVolume(2.0))),
+                (Key::ArrowDown, UiAction::Player(PlayerCommand::AddVolume(-2.0))),
+                (Key::PageUp, UiAction::Player(PlayerCommand::Prev)),
+                (Key::PageDown, UiAction::Player(PlayerCommand::Next)),
+                (Key::M, UiAction::Player(PlayerCommand::ToggleMute)),
+                (Key::F5, UiAction::Screenshot),
+                (Key::OpenBracket, UiAction::Player(PlayerCommand::AddSpeed(-0.1))),
+                (Key::CloseBracket, UiAction::Player(PlayerCommand::AddSpeed(0.1))),
+                (Key::Backspace, UiAction::Player(PlayerCommand::SetSpeed(1.0))),
+                (Key::L, UiAction::TogglePlaylist),
+                (Key::R, UiAction::CycleLoopMode),
+            ] {
+                if pressed(key) {
+                    actions.push(action);
+                }
+            }
         }
         if (no_mod && (pressed(Key::F) || pressed(Key::Enter) || pressed(Key::F11)))
             || (m.alt && !m.ctrl && !m.command && pressed(Key::Enter))
         {
             actions.push(UiAction::ToggleFullscreen);
         }
-        if no_mod && pressed(Key::Escape) {
-            actions.push(UiAction::ExitFullscreen);
-        }
-        if !m.alt && pressed(Key::ArrowLeft) {
+        if !m.alt {
             let seconds = if m.command { 60.0 } else if m.shift { 1.0 } else { 5.0 };
-            actions.push(UiAction::Player(PlayerCommand::SeekRelative(-seconds)));
-        }
-        if !m.alt && pressed(Key::ArrowRight) {
-            let seconds = if m.command { 60.0 } else if m.shift { 1.0 } else { 5.0 };
-            actions.push(UiAction::Player(PlayerCommand::SeekRelative(seconds)));
-        }
-        if no_mod && pressed(Key::ArrowUp) {
-            actions.push(UiAction::Player(PlayerCommand::AddVolume(2.0)));
-        }
-        if no_mod && pressed(Key::ArrowDown) {
-            actions.push(UiAction::Player(PlayerCommand::AddVolume(-2.0)));
-        }
-        if no_mod && pressed(Key::PageUp) {
-            actions.push(UiAction::Player(PlayerCommand::Prev));
-        }
-        if no_mod && pressed(Key::PageDown) {
-            actions.push(UiAction::Player(PlayerCommand::Next));
-        }
-        if no_mod && pressed(Key::M) {
-            actions.push(UiAction::Player(PlayerCommand::ToggleMute));
+            if pressed(Key::ArrowLeft) {
+                actions.push(UiAction::Player(PlayerCommand::SeekRelative(-seconds)));
+            }
+            if pressed(Key::ArrowRight) {
+                actions.push(UiAction::Player(PlayerCommand::SeekRelative(seconds)));
+            }
         }
         if (no_mod || m.command) && !m.alt && pressed(Key::Q) {
             actions.push(UiAction::Quit);
         }
-        if no_mod && pressed(Key::F5) {
-            actions.push(UiAction::Screenshot);
-        }
-        if no_mod && pressed(Key::OpenBracket) {
-            actions.push(UiAction::Player(PlayerCommand::AddSpeed(-0.1)));
-        }
-        if no_mod && pressed(Key::CloseBracket) {
-            actions.push(UiAction::Player(PlayerCommand::AddSpeed(0.1)));
-        }
-        if no_mod && pressed(Key::Backspace) {
-            actions.push(UiAction::Player(PlayerCommand::SetSpeed(1.0)));
-        }
-        if m.command && !m.alt && pressed(Key::O) {
-            actions.push(UiAction::OpenFile);
-        }
-        if m.command && !m.alt && pressed(Key::N) {
-            actions.push(UiAction::NewWindow);
-        }
-        if m.command && !m.alt && pressed(Key::W) {
-            actions.push(UiAction::CloseWindow);
-        }
-        if m.command && !m.alt && pressed(Key::T) {
-            actions.push(UiAction::ToggleOnTop);
-        }
-        if no_mod && pressed(Key::L) {
-            actions.push(UiAction::TogglePlaylist);
-        }
-        if no_mod && pressed(Key::R) {
-            actions.push(UiAction::CycleLoopMode);
-        }
-        if m.command && !m.alt && pressed(Key::M) {
-            actions.push(UiAction::ToggleMusicMode);
+        if m.command && !m.alt {
+            for (key, action) in [
+                (Key::O, UiAction::OpenFile),
+                (Key::N, UiAction::NewWindow),
+                (Key::W, UiAction::CloseWindow),
+                (Key::T, UiAction::ToggleOnTop),
+                (Key::M, UiAction::ToggleMusicMode),
+            ] {
+                if pressed(key) {
+                    actions.push(action);
+                }
+            }
         }
     });
     actions

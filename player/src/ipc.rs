@@ -54,6 +54,7 @@ pub fn send(request: &IpcRequest) -> Result<bool, String> {
     let name = socket_name().map_err(|error| error.to_string())?;
     match Stream::connect(name) {
         Ok(mut stream) => {
+            let _ = stream.set_send_timeout(Some(Duration::from_secs(2)));
             serde_json::to_writer(&mut stream, request).map_err(|error| error.to_string())?;
             stream.write_all(b"\n").map_err(|error| error.to_string())?;
             Ok(true)

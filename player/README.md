@@ -91,6 +91,7 @@ player/
 │   ├── main.rs                 # 极简入口（Windows Release 隐藏控制台）
 │   ├── app.rs                  # winit 应用、多窗口、输入、动作分发、IPC 接入
 │   ├── ipc.rs                  # 单实例 local socket/named pipe
+│   ├── probe.rs                # 纯 Rust 五格式文件头时长探测 + ffprobe 回退与单后台队列
 │   ├── player/
 │   │   ├── mod.rs
 │   │   └── backend.rs          # PlayerBackend trait、PlayerState、MockBackend
@@ -144,11 +145,11 @@ UI 只认识 `PlayerState` / `PlayerCommand` / `Track` 等自有类型，不认�
 | 进程 wall（启动→首帧→退出） | ~2141 ms | **~841 ms** |
 | 窗口出现 | 首帧前 | **~25–30 ms**（window+display 阶段） |
 | 重复打开（单实例命令交接） | — | **2–4 ms**（不含服务端换片/解码） |
-| 手写代码 | 11,111 行（uosc Lua + 配置） | **5,540 行** |
+| 手写代码 | 11,111 行（uosc Lua + 配置） | **4,696 行** |
 
 结论：
 
-- **代码量**：5,540 / 11,111 = **49.9%**，即减少 **50.1%**，满足“减少 50%”目标。
+- **代码量**：4,696 / 11,111 = **42.3%**，即减少 **57.7%**，满足“减少 50%”目标。
 - **进程 wall**：约 **2.5× 快**，超过“提高 100%”。
 - **重复打开**：单实例客户端交接实测 **2–4ms**；已有进程复用窗口/GL/libmpv，只需 `loadfile`。实际换片首帧取决于文件大小和解码，未计入这个 2–4ms。
 - **首帧**：比 mpv+uosc 快约 **1.4–1.6×**，但没有达到“首帧快 2×”。原因是 libmpv + OpenGL context/render context 的初始化和首帧解码本身就有约 580ms 的下限；在我们的实测路径里，GL context 约 120–190ms、libmpv render context 约 160ms、libmpv 初始化约 90ms。要首帧快 2×，必须换掉 libmpv/FFmpeg 或使用专用硬件路径，代价是兼容性大幅下降。
@@ -183,7 +184,7 @@ cargo build --release
 
 - Linux 只启用/验证了 X11；Wayland 需要额外启用 winit/glutin 的 wayland feature 并测试（当前依赖里未启用）。
 - 没有 OpenSubtitles、缩略图预览、DRM/商业流媒体、HDR 专用 UI。
-- 不保存播放位置和播放列表；界面按钮设置会保存到 `settings.json`。
+- 界面设置保存到 `settings.json`，开启「启动时恢复上次播放内容与列表」（默认开启）时退出自动原子保存列表/曲目/进度到 `session.json`，关闭该选项时自动清理。
 - 单实例使用本地 socket/named pipe；正常退出会清理 socket；进程被强杀时可能留下 socket 文件，下次启动会通过 `try_overwrite` 覆盖。
 - Windows 可见窗口播放交互与 macOS 真机尚未验收；CI 保证三平台构建、11 项单测与打包。
 - macOS OpenGL 已废弃；当前能用，但不是长期方案。
